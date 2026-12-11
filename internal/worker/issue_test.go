@@ -107,3 +107,28 @@ func TestIssueBodyUndrafted(t *testing.T) {
 		}
 	}
 }
+
+// TestIssueBodyUndraftedRedactsContact 回归（PR #58 Codex 评审）：没有整理出段落时公开显示的原始描述也要隐去手机号、邮箱
+// （含分组、全角、打码写法）；原文只保留在折叠的“提出人原话”中。没有联系方式时不加折叠段。
+func TestIssueBodyUndraftedRedactsContact(t *testing.T) {
+	raw := "导出失败，请回电 1380 013 8000 或 １３８００１３８０００，邮件 zs@example.com，工号 EMP2019138001380001"
+	tk := &ticket.Ticket{ID: 4, ProjectKey: "demo", Type: ticket.TypeBug, Body: raw}
+	body := IssueBody(IssueContent{Ticket: tk, Submitter: ticket.Submitter{Name: "王五", Account: "ww"}})
+	i := strings.Index(body, "### 原始描述\n\n")
+	j := strings.Index(body, "<details><summary>提出人原话</summary>")
+	if i < 0 || j < i {
+		t.Fatalf("layout:\n%s", body)
+	}
+	public := body[i:j]
+	for _, leak := range []string{"1380 013 8000", "１３８００１３８０００", "zs@example.com"} {
+		if strings.Contains(public, leak) {
+			t.Errorf("public description leaks %q:\n%s", leak, public)
+		}
+	}
+	if !strings.Contains(public, "[联系方式已隐去]") || !strings.Contains(public, "EMP2019138001380001") {
+		t.Errorf("public description = %q", public)
+	}
+	if !strings.Contains(body[j:], raw) {
+		t.Errorf("folded original missing:\n%s", body[j:])
+	}
+}

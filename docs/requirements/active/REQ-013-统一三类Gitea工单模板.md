@@ -63,7 +63,8 @@
 - [x] **联系方式**（评审第 1 轮 B2）：手机号识别容忍空格、`-`、`.`、括号分组与全角数字，打码（`138****8000`）也算，号码前后须不是数字
   （工号 `EMP2019138001380001` 不算；`u_17712345678_x` 含完整手机号，算）；只用于判定与隐去，不改用户原文。含联系方式的业务账号**不落库**
   （存为空，工单不能转出，审计 `ticket.created` 记 `submitter_account_contact`），岗位含联系方式时整项丢弃；公开段落与待确认事项中的手机号、
-  邮箱替换为“[联系方式已隐去]”（原话折叠段保持原样）。external 查看非本人（`TicketAudience` 同事）的工单时不返回 `user_account`、`user_position`
+  邮箱替换为“[联系方式已隐去]”；段落都没有内容时公开显示的“原始描述”同样隐去，隐去了内容时原文另折叠在“提出人原话”中
+  （PR #58 Codex 评审），原话折叠段保持原样。external 查看非本人（`TicketAudience` 同事）的工单时不返回 `user_account`、`user_position`
 - [x] **旧单补录**（评审第 1 轮 B3）：升级前提交（或提交时接入方尚未提供 `Account`）且还没有 Issue 的工单，原提交人本人（`UserID` 相同）
   之后查看（`GetTicket`）或补充评论时，用本次 `Authenticate` 的结果补上业务账号、岗位与为空的角色（同样做联系方式校验，只补空值，
   审计 `submitter.backfilled`）；补上后后台即可转出（`abnormal` 的可再次转出）
@@ -133,7 +134,7 @@ GROUP BY status;
 回归基线见 `tests/testdata/mcp_tools_v0.13.0_changed.json`。
 
 **验证方式**：
-- 单测：`go test ./...`（含 `TestHasContact`、`TestCreateDropsContactAccount`、`TestRefreshSubmitter`、`TestGiteaIssueFormsMatchAssets`、`TestGiteaIssueFormsAlignWithTicketTypes`、`TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
+- 单测：`go test ./...`（含 `TestIssueBodyUndraftedRedactsContact`、`TestHasContact`、`TestCreateDropsContactAccount`、`TestRefreshSubmitter`、`TestGiteaIssueFormsMatchAssets`、`TestGiteaIssueFormsAlignWithTicketTypes`、`TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
 - 集成：`cd tests && LINGO_TEST_DATABASE_URL=postgres://... go test -count=1 ./...`（含 `TestAudienceHidesSubmitterAccount`、MCP 回归 `TestDataToolMCPRegression`）
 - 联调：以带 `Account` / `Position` 的用户提交一条需求并转出，核对 Issue 首段与 golden 样例结构一致；以缺 `Account` 的用户提交，确认进入待确认且转出返回 400
 

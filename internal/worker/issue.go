@@ -849,9 +849,10 @@ type IssueContent struct {
 //
 //  1. 首段公开展示原始提出人姓名、业务账号、岗位（缺失写“未登记”），不写手机号、邮箱，不以机器人或确认人代替；
 //  2. 按类型的业务段落：必填段落没有内容时写“待确认”，选填段落为空不显示；模型列出的待确认事项单列一段；
-//     各段都为空（未整理）时公开显示原始描述；模板外的字段（旧弹窗、旧模板 ID）照原样附上，不丢内容；
+//     各段都为空（未整理）时公开显示原始描述（隐去手机号、邮箱）；模板外的字段（旧弹窗、旧模板 ID）照原样附上，不丢内容；
 //  3. 建单前的补充评论、需求视角区块（只含实际补充，见 perspectiveSection）；
-//  4. 折叠：技术上下文（项目、版本、提交环境，去掉手机号与邮箱）、确认人与转出说明、提出人原话；
+//  4. 折叠：技术上下文（项目、版本、提交环境，去掉手机号与邮箱）、确认人与转出说明、提出人原话（段落有内容时，
+//     或公开的原始描述隐去了联系方式时；原话不隐去）；
 //  5. 工单隐藏标记（须是正文最后一个标记）。
 func IssueBody(c IssueContent) string {
 	t := c.Ticket
@@ -909,9 +910,13 @@ func IssueBody(c IssueContent) string {
 	if len(pending) > 0 {
 		b.WriteString("### " + ticket.PendingText + "\n\n" + strings.Join(pending, "\n") + "\n\n")
 	}
+	// 原话需要折叠保留：段落有内容时；或段落都为空、公开的原始描述隐去了联系方式时（研发仍能在折叠段看到原文）
+	foldOriginal := filled
 	if !filled && body != "" {
-		// 段落都没有内容（未经整理或整理失败）：原始描述公开显示，研发仍能看到全部内容
-		b.WriteString("### 原始描述\n\n" + body + "\n\n")
+		// 段落都没有内容（未经整理或整理失败）：原始描述公开显示，与其他公开段落一样隐去手机号、邮箱
+		public := ticket.RedactContact(body)
+		b.WriteString("### 原始描述\n\n" + public + "\n\n")
+		foldOriginal = public != body
 	}
 	for _, cm := range c.Comments {
 		b.WriteString("### " + commentHeading(&cm) + "（" + cm.At.UTC().Format("2006-01-02 15:04 UTC") + "）\n\n" + stripMarkers(cm.Body) + "\n\n")
@@ -943,7 +948,7 @@ func IssueBody(c IssueContent) string {
 		confirm = append(confirm, "> "+strings.ReplaceAll(note, "\n", "\n> "))
 	}
 	writeDetails(&b, "确认人", strings.Join(confirm, "\n\n"))
-	if filled {
+	if foldOriginal {
 		writeDetails(&b, "提出人原话", body)
 	}
 	b.WriteString(gitea.TicketMarker(t.ID) + "\n")
