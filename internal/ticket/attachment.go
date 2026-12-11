@@ -167,6 +167,10 @@ func (s *Service) AddComment(ctx context.Context, p auth.Principal, id int64, bo
 	if body == "" && len(attachments) == 0 {
 		return nil, fmt.Errorf("%w: comment is empty", ErrInvalid)
 	}
+	// 原提交人补充时顺带补录提出人快照（REQ-013，见 refreshSubmitter）
+	if t, err := s.o.Store.Get(ctx, id); err == nil && Visible(p, t) {
+		s.refreshSubmitter(ctx, p, t)
+	}
 	var c *Comment
 	err = s.o.Store.InTx(ctx, func(tx Tx) error {
 		var err error

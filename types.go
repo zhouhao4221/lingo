@@ -303,6 +303,7 @@ type Ticket struct {
 	UserID     string     `json:"user_id"`
 	UserName   string     `json:"user_name,omitempty"`
 	// UserAccount / UserPosition 是提交时的业务账号与岗位快照（User.Account / Position），转出后在 Issue 首段公开展示。
+	// external 查看他人（TicketAudience 同事）的工单时为空。含手机号或邮箱的账号不保存（为空，工单不能转出）。
 	UserAccount  string     `json:"user_account,omitempty"`
 	UserPosition string     `json:"user_position,omitempty"`
 	IssueURL     string     `json:"issue_url,omitempty"`

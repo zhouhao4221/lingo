@@ -34,8 +34,8 @@ func GiteaIssueForm(typ string) []byte {
 	b.WriteString("  - type: markdown\n    attributes:\n      value: " +
 		q("请用业务语言描述，不清楚的写“"+PendingText+"”，不要编造；不要填写手机号、邮箱。") + "\n")
 	field(&b, SubmitterFieldID, SubmitterHeading,
-		SubmitterNameLabel+"与"+SubmitterAccountLabel+"缺一不可，"+SubmitterPositionLabel+"没有登记写“"+PositionUnregistered+
-			"”；填原始提出人，不填机器人或代为提交的人；不要填手机号、邮箱",
+		"必须在冒号后填写"+SubmitterNameLabel+"与"+SubmitterAccountLabel+"（缺一不可，网页不会替你检查），"+SubmitterPositionLabel+
+			"没有登记保留“"+PositionUnregistered+"”；填原始提出人，不填机器人或代为提交的人；业务账号填工号或登录名，不要填手机号（打码的也不行）、邮箱",
 		"", strings.Join(SubmitterLines("", "", ""), "\n"), true)
 	for _, ff := range f.Fields {
 		field(&b, ff.ID, ff.Label, ff.Description, ff.Placeholder, "", ff.Required)

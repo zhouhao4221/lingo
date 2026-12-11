@@ -140,6 +140,14 @@ func (x *ticketTx) LockByID(ctx context.Context, id int64) (*ticket.Ticket, erro
 	return x.lock(ctx, "t.id = $1", id)
 }
 
+func (x *ticketTx) SetSubmitter(ctx context.Context, id int64, account, position, role string) error {
+	if _, err := x.tx.ExecContext(ctx, `UPDATE lingo_tickets SET user_account = $2, user_position = $3, user_role = $4 WHERE id = $1`,
+		id, account, position, role); err != nil {
+		return fmt.Errorf("store: set submitter of ticket %d: %w", id, err)
+	}
+	return nil
+}
+
 func (x *ticketTx) Update(ctx context.Context, t *ticket.Ticket) error {
 	var updated sql.NullTime
 	if !t.GiteaUpdatedAt.IsZero() {

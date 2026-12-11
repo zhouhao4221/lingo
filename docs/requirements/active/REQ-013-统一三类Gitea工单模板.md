@@ -23,7 +23,7 @@
 - [x] 待评审
 - [x] 评审通过（需求方经待办 #1040 交代下达；未走 AI 预审）
 - [x] 开发中
-- [x] 测试中（单测、集成测试与构建本地通过；HCS / GPCM 联调未进行）
+- [x] 测试中（评审第 1 轮修改后：单测、`tests/` 集成测试全量与构建本地通过；HCS / GPCM 联调未进行）
 - [ ] 已完成
 
 ---
@@ -43,7 +43,6 @@
   `User.Account` / `User.Position`；迁移 0010；模型整理提示词；`Repo.Templates` 废弃；单测、集成测试、golden 样例与文档
 - **本期不做**：
   - 修改 HCS / GPCM（由其按第四节契约适配）
-  - 补录升级前工单的业务账号（升级前未转出的工单只能答复或驳回）
   - 改动已建 Issue 的正文（只影响新建 Issue）
 
 ---
@@ -61,6 +60,13 @@
 - [x] **表单**：`TicketTypes` / `GET /ticket-types` / MCP `list_ticket_types` 直接返回上表（`kind` 均为 `textarea`，`template` 为“需求 / 问题 / 咨询”），
   不再读取仓库 Issue 模板；`required` 表示 Issue 中必有该段，提交时不强制
 - [x] **提出人**：`User.Account`（业务账号）、`User.Position`（岗位）由 `Authenticate` 提供，提交工单时与 `Name`、`Role` 一起快照（迁移 0010）
+- [x] **联系方式**（评审第 1 轮 B2）：手机号识别容忍空格、`-`、`.`、括号分组与全角数字，打码（`138****8000`）也算，号码前后须不是数字
+  （工号 `EMP2019138001380001` 不算；`u_17712345678_x` 含完整手机号，算）；只用于判定与隐去，不改用户原文。含联系方式的业务账号**不落库**
+  （存为空，工单不能转出，审计 `ticket.created` 记 `submitter_account_contact`），岗位含联系方式时整项丢弃；公开段落与待确认事项中的手机号、
+  邮箱替换为“[联系方式已隐去]”（原话折叠段保持原样）。external 查看非本人（`TicketAudience` 同事）的工单时不返回 `user_account`、`user_position`
+- [x] **旧单补录**（评审第 1 轮 B3）：升级前提交（或提交时接入方尚未提供 `Account`）且还没有 Issue 的工单，原提交人本人（`UserID` 相同）
+  之后查看（`GetTicket`）或补充评论时，用本次 `Authenticate` 的结果补上业务账号、岗位与为空的角色（同样做联系方式校验，只补空值，
+  审计 `submitter.backfilled`）；补上后后台即可转出（`abnormal` 的可再次转出）
 - [x] **可转出条件**：姓名与业务账号缺一、任一含手机号或邮箱、或由 `agent`（机器人）角色提交的工单不能转出：
   - 自动转出开启时改为待确认（审计 `ticket.created` 记 `submitter_incomplete`）
   - `ForwardTicket` 返回 `ErrInvalidInput`（REST 400），错误说明缺什么；工单仍可答复、合并、驳回
@@ -102,7 +108,7 @@
 **版本**：`github.com/zhouhao4221/lingo` v0.13.0（发布前可用本分支提交联调）；**需先执行迁移 0010**（`lingo.Migrate`）。
 
 1. **Authenticate**：返回的 `lingo.User` 补充 `Account`（业务系统账号，如登录名 / 工号）与 `Position`（岗位），取自服务端用户档案；`Name` 必须是真实姓名。
-   不要填手机号、邮箱。机器人 / 服务账号映射为 `RoleAgent`，其提交的工单不会转出。
+   不要填手机号、邮箱。**业务系统用手机号登录时，`Account` 应填工号或登录别名，不能填手机号，打码的手机号也不行**——含手机号或邮箱的账号不保存，工单不能转出。机器人 / 服务账号映射为 `RoleAgent`，其提交的工单不会转出。
 2. **弹窗**：按 `GET /ticket-types` 渲染多行文本段落；允许用户只写 `content`（自然描述），不因 `required` 拦截提交。字段 ID：
    `scene`、`expected`、`acceptance`、`actual`、`normal`、`question`、`known`。
 3. **工单返回**：`Ticket` 新增 `user_account`、`user_position`（提交时快照）。后台转出返回 400 且错误含 `submitter identity incomplete` 时，
@@ -112,9 +118,23 @@
 
 示例：Issue 正文样例见 `internal/worker/testdata/issue_{feature,bug,consult}.golden.md`；接入示例见 `examples/server/main.go` 的 `authenticate`。
 
+**升级前统计受影响旧单**（只读）：
+
+```sql
+SELECT status, count(*) FROM lingo_tickets
+WHERE user_account = '' AND gitea_issue_number IS NULL AND status IN ('pending_triage','submitted','abnormal')
+GROUP BY status;
+```
+
+迁移 0010 之前 `user_account` 列不存在，升级前用 `WHERE gitea_issue_number IS NULL AND status IN (...)` 统计（升级前全部视为没有业务账号）。
+这些工单在原提交人下次查看或补充时自动补录；`submitted` 的建单任务若在补录前执行，工单转为 `abnormal`，补录后由后台再次转出。
+
+**MCP**：`list_ticket_types`、`create_ticket` 的描述与 `create_ticket` 的 `content` / `fields` 参数说明有意修改（参数结构不变），
+回归基线见 `tests/testdata/mcp_tools_v0.13.0_changed.json`。
+
 **验证方式**：
-- 单测：`go test ./...`（含 `TestGiteaIssueFormsMatchAssets`、`TestGiteaIssueFormsAlignWithTicketTypes`、`TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
-- 集成：`cd tests && LINGO_TEST_DATABASE_URL=postgres://... go test ./...`
+- 单测：`go test ./...`（含 `TestHasContact`、`TestCreateDropsContactAccount`、`TestRefreshSubmitter`、`TestGiteaIssueFormsMatchAssets`、`TestGiteaIssueFormsAlignWithTicketTypes`、`TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
+- 集成：`cd tests && LINGO_TEST_DATABASE_URL=postgres://... go test -count=1 ./...`（含 `TestAudienceHidesSubmitterAccount`、MCP 回归 `TestDataToolMCPRegression`）
 - 联调：以带 `Account` / `Position` 的用户提交一条需求并转出，核对 Issue 首段与 golden 样例结构一致；以缺 `Account` 的用户提交，确认进入待确认且转出返回 400
 
 ---
@@ -126,5 +146,5 @@
 ## 六、兼容性
 
 - 公开 API 只增不删：新增 `User.Account` / `Position`、`Ticket.UserAccount` / `UserPosition`；`Repo.Templates` 标为 Deprecated（保留字段，忽略）
-- **行为变化**：Issue 正文结构、标题不再带仓库模板前缀、`TicketTypes` 字段来源；未提供 `Account` 的接入方升级后工单不再自动转出、也不能手动转出
+- **行为变化**：MCP `list_ticket_types` / `create_ticket` 描述文案；Issue 正文结构、标题不再带仓库模板前缀、`TicketTypes` 字段来源；未提供 `Account` 的接入方升级后工单不再自动转出、也不能手动转出
 - PRD 3.2.0.6“对 Gitea 脱敏”规则改为：Issue 首段公开提出人姓名、业务账号、岗位，仍不写手机号、邮箱与用户 ID

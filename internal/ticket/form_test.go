@@ -40,7 +40,7 @@ func TestFormFor(t *testing.T) {
 func TestIssueSubmitter(t *testing.T) {
 	ok := Ticket{UserName: " 张  三 ", UserAccount: "zhangsan", UserPosition: "会计 13812345678", UserRole: auth.RoleExternal}
 	s, err := IssueSubmitter(&ok)
-	if err != nil || s.Name != "张 三" || s.Account != "zhangsan" || s.Position != "会计" {
+	if err != nil || s.Name != "张 三" || s.Account != "zhangsan" || s.Position != PositionUnregistered { // 岗位含手机号：整项丢弃
 		t.Errorf("submitter = %+v %v", s, err)
 	}
 	legacy := ok
@@ -60,8 +60,8 @@ func TestIssueSubmitter(t *testing.T) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	if HasContact("工号 10086") || !HasContact("call 13900001111") || StripContact("a@b.cn 会计") != "会计" {
-		t.Error("contact detection")
+	if StripContact("a@b.cn 会计") != "" || StripContact(" 会计 ") != "会计" {
+		t.Error("StripContact")
 	}
 }
 
@@ -102,5 +102,101 @@ func TestCreateAndForwardRequireSubmitter(t *testing.T) {
 	ok, err := s.Create(ctx, alice, NewTicket{Project: "demo", Type: TypeBug, Body: "y"})
 	if err != nil || ok.Status != StatusSubmitted || ok.UserAccount != "alice" || len(m.tasks) != 1 {
 		t.Errorf("complete submitter = %+v %v", ok, err)
+	}
+}
+
+// TestHasContact 覆盖评审 B2 的样例：工号等长数字串中的 11 位片段不算；分组、全角、点分、括号与打码的手机号都算。
+func TestHasContact(t *testing.T) {
+	for _, s := range []string{"工号 10086", "EMP2019138001380001", "zhangsan", "v1.3.8", "2026-12-11", "订单 913800138000123"} {
+		if HasContact(s) {
+			t.Errorf("false positive: %q", s)
+		}
+	}
+	for _, s := range []string{"13800138000", "call 13900001111", "1380 013 8000", "１３８００１３８０００", "138.0013.8000",
+		"(138)00138000", "138****8000", "138xxxx8000", "+86 138-0013-8000", "8613800138000", "u_17712345678_x",
+		"zs@example.com", "ｚｓ＠ｅｘａｍｐｌｅ．ｃｏｍ"} {
+		if !HasContact(s) {
+			t.Errorf("missed: %q", s)
+		}
+	}
+	if got := RedactContact("电话 1380 013 8000，邮箱 a@b.com，工号 EMP2019138001380001"); strings.Contains(got, "8000，") ||
+		strings.Contains(got, "a@b.com") || !strings.Contains(got, "EMP2019138001380001") || !strings.HasPrefix(got, "电话 ") {
+		t.Errorf("RedactContact = %q", got)
+	}
+}
+
+// TestCreateDropsContactAccount 含联系方式的业务账号不落库（工单不能转出，审计记标志），岗位整项丢弃。
+func TestCreateDropsContactAccount(t *testing.T) {
+	m := newMem()
+	s := newService(t, m, map[string]bool{TypeBug: true})
+	ctx := context.Background()
+	for _, acct := range []string{"13800138000", "138****8000", "１３８００１３８０００", "zs@example.com"} {
+		p := auth.Principal{ID: "u7", Name: "赵六", Account: acct, Position: "出纳 13800138000", Role: auth.RoleExternal}
+		tk, err := s.Create(ctx, p, NewTicket{Project: "demo", Type: TypeBug, Body: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tk.UserAccount != "" || tk.UserPosition != "" || tk.Status != StatusPendingTriage || m.tickets[tk.ID].UserAccount != "" {
+			t.Errorf("%s: stored %+v", acct, tk)
+		}
+	}
+	if len(m.tasks) != 0 {
+		t.Errorf("tasks = %+v", m.tasks)
+	}
+	h := m.history[len(m.history)-1]
+	if h.Payload["submitter_account_contact"] != true || h.Payload["submitter_incomplete"] != true {
+		t.Errorf("history = %+v", h)
+	}
+}
+
+// TestRefreshSubmitter 旧单补录（评审 B3）：原提交人本人查看或补充时补上业务账号；他人、含联系方式的账号、已有 Issue 的不补。
+func TestRefreshSubmitter(t *testing.T) {
+	m := newMem(
+		Ticket{ID: 1, ProjectKey: "demo", Type: TypeBug, Status: StatusPendingTriage, UserID: "u1", UserName: "Alice"},
+		Ticket{ID: 2, ProjectKey: "demo", Type: TypeBug, Status: StatusAbnormal, UserID: "u1", UserName: "Alice", Repo: "demo/api", RepoID: 10},
+		Ticket{ID: 3, ProjectKey: "demo", Type: TypeBug, Status: StatusOpen, UserID: "u1", UserName: "Alice", IssueNumber: 9},
+	)
+	s := newService(t, m, nil)
+	ctx := context.Background()
+	if _, err := s.Forward(ctx, reviewer, 1, ForwardInput{}); !errors.Is(err, ErrSubmitterIncomplete) {
+		t.Fatalf("legacy forward: %v", err)
+	}
+	// 他人（同事、后台）查看不补；本人带手机号账号不补
+	peer := auth.Principal{ID: "u2", Name: "Bob", Account: "bob", Role: auth.RoleExternal, Peers: []string{"u1"}}
+	s.View(ctx, peer, 1)
+	s.Get(ctx, reviewer, 1)
+	s.Get(ctx, auth.Principal{ID: "u1", Name: "Alice", Account: "138 0013 8000", Role: auth.RoleExternal}, 1)
+	if m.tickets[1].UserAccount != "" {
+		t.Fatalf("backfilled by wrong caller: %+v", m.tickets[1])
+	}
+	me := auth.Principal{ID: "u1", Name: "Alice", Account: "alice", Position: "出纳", Role: auth.RoleExternal}
+	got, err := s.View(ctx, me, 1)
+	if err != nil || got.UserAccount != "alice" || got.UserPosition != "出纳" || got.UserRole != auth.RoleExternal {
+		t.Fatalf("view backfill = %+v %v", got, err)
+	}
+	if _, err := s.AddComment(ctx, me, 2, "补充", nil); err != nil {
+		t.Fatal(err)
+	}
+	if m.tickets[2].UserAccount != "alice" {
+		t.Errorf("comment backfill = %+v", m.tickets[2])
+	}
+	if _, err := s.Forward(ctx, reviewer, 1, ForwardInput{}); err != nil {
+		t.Errorf("forward after backfill: %v", err)
+	}
+	if _, err := s.Forward(ctx, reviewer, 2, ForwardInput{}); err != nil {
+		t.Errorf("re-forward abnormal after backfill: %v", err)
+	}
+	s.Get(ctx, me, 3)
+	if m.tickets[3].UserAccount != "" {
+		t.Errorf("ticket with issue backfilled: %+v", m.tickets[3])
+	}
+	n := 0
+	for _, h := range m.history {
+		if h.Kind == "submitter.backfilled" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("backfill history = %d", n)
 	}
 }

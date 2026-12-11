@@ -594,6 +594,10 @@ func (l *Lingo) ticketResult(u User, t *ticket.Ticket, err error) (Ticket, error
 func (l *Lingo) publicTicketFor(u User, t *ticket.Ticket) Ticket {
 	out := l.publicTicket(t)
 	out.Mine = u.ID != "" && t.UserID == u.ID
+	if u.Role == RoleExternal && !out.Mine {
+		// 同事可见（TicketAudience）的工单不返回业务账号与岗位（REQ-013）：只有本人与后台、研发能看到
+		out.UserAccount, out.UserPosition = "", ""
+	}
 	return out
 }
 

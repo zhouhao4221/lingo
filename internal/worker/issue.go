@@ -864,7 +864,8 @@ func IssueBody(c IssueContent) string {
 	for k, vs := range t.Fields {
 		var parts []string
 		for _, v := range vs {
-			if v = strings.TrimSpace(stripMarkers(v)); v != "" {
+			// 公开段落中的手机号、邮箱一律隐去（含模型从原话搬来的）；原话折叠段保持原样
+			if v = strings.TrimSpace(ticket.RedactContact(stripMarkers(v))); v != "" {
 				parts = append(parts, v)
 			}
 		}
@@ -901,7 +902,7 @@ func IssueBody(c IssueContent) string {
 	}
 	var pending []string
 	for _, p := range c.Pending {
-		if p = strings.Join(strings.Fields(stripMarkers(p)), " "); p != "" {
+		if p = strings.Join(strings.Fields(ticket.RedactContact(stripMarkers(p))), " "); p != "" {
 			pending = append(pending, "- "+p)
 		}
 	}

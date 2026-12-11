@@ -132,6 +132,9 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 	if in.Source == "" {
 		in.Source = sourceOf(ctx)
 	}
+	// 提出人快照（REQ-013）：手机号、邮箱不落库——含联系方式的业务账号存为空（工单不能转出，审计记标志），岗位整项丢弃
+	account, accountContact := submitterAccount(p.Account)
+	position := StripContact(p.Position)
 	var t *Ticket
 	err = s.o.Store.InTx(ctx, func(tx Tx) error {
 		proj, err := tx.Project(ctx, in.Project)
@@ -139,7 +142,7 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 			return err
 		}
 		t = &Ticket{ProjectID: proj.ID, ProjectKey: proj.Key, Type: in.Type, Title: in.Title, Body: in.Body,
-			Fields: in.Fields, Context: in.Context, Version: in.Version, UserID: p.ID, UserName: p.Name, UserEmail: p.Email, UserAccount: p.Account, UserPosition: p.Position, UserRole: p.Role,
+			Fields: in.Fields, Context: in.Context, Version: in.Version, UserID: p.ID, UserName: p.Name, UserEmail: p.Email, UserAccount: account, UserPosition: position, UserRole: p.Role,
 			UserPerspective: persp, TitleAuto: titleAuto, Attachments: atts}
 		if err := s.setRepo(ctx, tx, t, proj, in.Repo); err != nil {
 			return err
@@ -168,7 +171,7 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 			return err
 		}
 		if err := tx.AddHistory(ctx, History{TicketID: t.ID, ActorID: p.ID, Source: in.Source, Kind: string(notify.TicketCreated),
-			Payload: createPayload(t, on, idErr)}); err != nil {
+			Payload: createPayload(t, on, idErr, accountContact)}); err != nil {
 			return err
 		}
 		if err := tx.Emit(ctx, s.event(t, notify.TicketCreated, "", p.ID, "")); err != nil {
@@ -189,12 +192,66 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 }
 
 // createPayload 是提交审计的内容；提出人不完整时记下原因（不含身份本身）。
-func createPayload(t *Ticket, on bool, idErr error) map[string]any {
+func createPayload(t *Ticket, on bool, idErr error, accountContact bool) map[string]any {
 	m := map[string]any{"status": string(t.Status), "auto_forward": on}
 	if idErr != nil {
 		m["submitter_incomplete"] = true
 	}
+	if accountContact {
+		m["submitter_account_contact"] = true // 业务账号是手机号或邮箱：未保存
+	}
 	return m
+}
+
+// submitterAccount 返回可保存的业务账号：含手机号或邮箱（含打码）时不保存，contact 为真。
+func submitterAccount(account string) (string, bool) {
+	account = strings.TrimSpace(account)
+	if HasContact(account) {
+		return "", true
+	}
+	return account, false
+}
+
+// refreshSubmitter 补录提出人快照（REQ-013）：升级前提交、或提交时接入方尚未提供业务账号的工单没有业务账号，不能转出。
+// 原提交人本人（UserID 相同）之后查看或补充这张工单时，若工单还没有 Issue 且快照中业务账号为空，就用本次 Authenticate
+// 的结果补上业务账号、岗位与（为空时的）角色；账号同样经联系方式校验，含手机号或邮箱时不补。只补空值，不覆盖已有快照，
+// 记审计 submitter.backfilled（不含身份本身）。失败只影响补录，不影响本次请求，返回原工单。
+func (s *Service) refreshSubmitter(ctx context.Context, p auth.Principal, t *Ticket) *Ticket {
+	account, contact := submitterAccount(p.Account)
+	if t.UserAccount != "" || t.IssueNumber != 0 || p.ID == "" || p.ID != t.UserID || account == "" || contact {
+		return t
+	}
+	var out *Ticket
+	err := s.o.Store.InTx(ctx, func(tx Tx) error {
+		cur, err := tx.LockByID(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if cur.UserAccount != "" || cur.IssueNumber != 0 || cur.UserID != p.ID {
+			out = cur
+			return nil
+		}
+		position, role := cur.UserPosition, cur.UserRole
+		if position == "" {
+			position = StripContact(p.Position)
+		}
+		if role == "" {
+			role = p.Role
+		}
+		if err := tx.SetSubmitter(ctx, cur.ID, account, position, role); err != nil {
+			return err
+		}
+		if err := tx.AddHistory(ctx, History{TicketID: cur.ID, ActorID: p.ID, Source: sourceOf(ctx), Kind: "submitter.backfilled"}); err != nil {
+			return err
+		}
+		cur.UserAccount, cur.UserPosition, cur.UserRole = account, position, role
+		out = cur
+		return nil
+	})
+	if err != nil || out == nil {
+		return t
+	}
+	return out
 }
 
 // setRepo 按“指定仓库 → 项目默认仓库”确定工单仓库。
@@ -470,7 +527,7 @@ func (s *Service) Get(ctx context.Context, p auth.Principal, id int64) (*Ticket,
 	if !Visible(p, t) {
 		return nil, ErrNotFound
 	}
-	return t, nil
+	return s.refreshSubmitter(ctx, p, t), nil
 }
 
 // View 返回调用者可读的工单（Readable，含 external 被放宽可见的同事工单）；不可读与不存在一样返回 ErrNotFound。
@@ -483,7 +540,7 @@ func (s *Service) View(ctx context.Context, p auth.Principal, id int64) (*Ticket
 	if !Readable(p, t) {
 		return nil, ErrNotFound
 	}
-	return t, nil
+	return s.refreshSubmitter(ctx, p, t), nil
 }
 
 // Readable 是只读的可见范围：Visible，或 external 查看项目内被放宽可见的提交人（Principal.Peers，REQ-004）的工单。

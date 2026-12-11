@@ -121,18 +121,42 @@ type Submitter struct {
 	Position string // 已去掉手机号、邮箱；为空时 Issue 中写“未登记”
 }
 
+// 联系方式识别（手机号、邮箱）：在原文上匹配，容忍全角数字、空白、- . 与括号分隔，打码（中间 4 位为 * 或 x）的手机号
+// 也算；手机号前后须不是数字（工号等长数字串中的 11 位片段不算）。只用于判定与隐去，不改写用户原文以外的内容。
 var (
-	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	// phoneRe 匹配中国大陆手机号（可带 +86 / 86 前缀与空格、短横分隔）。
-	phoneRe = regexp.MustCompile(`(?:\+?86[\s-]?)?1[3-9]\d(?:[\s-]?\d{4}){2}`)
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-Ａ-Ｚａ-ｚ０-９]+[@＠][A-Za-z0-9.\-Ａ-Ｚａ-ｚ０-９．]+[.．][A-Za-zＡ-Ｚａ-ｚ]{2,}`)
+	phoneRe = regexp.MustCompile(phonePattern())
 )
 
-// HasContact 报告 s 中是否含手机号或邮箱。
+// phonePattern 是中国大陆手机号：可带 +86 / 86 前缀，各位之间允许分隔符，第 4–7 位可打码。
+// 前后数字边界由捕获组表达（Go regexp 不支持环视）：(^|非数字)号码(非数字|$)。
+func phonePattern() string {
+	const d, m, sep = "[0-9０-９]", "[0-9０-９*＊xX×]", "[\\s\\-.．－—()（）]*"
+	parts := []string{"[1１]", "[3-9３-９]", d, m, m, m, m, d, d, d, d}
+	num := strings.Join(parts, sep)
+	prefix := "(?:(?:\\+|＋)?(?:86|８６)" + sep + ")?[(（]?"
+	return "(^|[^0-9０-９])(" + prefix + num + ")([^0-9０-９]|$)"
+}
+
+// HasContact 报告 s 中是否含手机号（含分组、全角、打码写法）或邮箱。
 func HasContact(s string) bool { return emailRe.MatchString(s) || phoneRe.MatchString(s) }
 
-// StripContact 去掉 s 中的手机号与邮箱。
+// RedactContact 把 s 中的手机号与邮箱替换为“[联系方式已隐去]”，其余文字不变。
+func RedactContact(s string) string {
+	const mask = "[联系方式已隐去]"
+	s = emailRe.ReplaceAllString(s, mask)
+	for i := 0; i < 3 && phoneRe.MatchString(s); i++ { // 相邻号码共用边界字符：重复替换直到没有
+		s = phoneRe.ReplaceAllString(s, "${1}"+mask+"${3}")
+	}
+	return s
+}
+
+// StripContact 用于公开的短值（岗位、版本、提交环境）：含联系方式时整项丢弃，返回空串。
 func StripContact(s string) string {
-	return strings.TrimSpace(phoneRe.ReplaceAllString(emailRe.ReplaceAllString(s, ""), ""))
+	if HasContact(s) {
+		return ""
+	}
+	return strings.TrimSpace(s)
 }
 
 // ErrSubmitterIncomplete 表示工单缺少可公开展示的原始提出人，不能转出到 Gitea（errors.Is 同时匹配 ErrInvalid）。

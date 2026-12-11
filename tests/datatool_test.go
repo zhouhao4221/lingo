@@ -258,12 +258,55 @@ func mcpRaw(t *testing.T, h http.Handler, hdr map[string]string, body string) st
 	return w.Body.String()
 }
 
+// withV0130Changes 用 testdata/mcp_tools_v0.13.0_changed.json 中的工具（按名称）替换 v0.8.0 快照中的同名工具，顺序不变。
+func withV0130Changes(t *testing.T, golden string) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/mcp_tools_v0.13.0_changed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &changed); err != nil || len(changed) != 2 {
+		t.Fatalf("v0.13.0 changes: %v (%d tools)", err, len(changed))
+	}
+	var resp struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      int    `json:"id"`
+		Result  struct {
+			Tools []map[string]json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(golden), &resp); err != nil {
+		t.Fatal(err)
+	}
+	replaced := 0
+	for i, x := range resp.Result.Tools {
+		for _, c := range changed {
+			if string(x["name"]) == string(c["name"]) {
+				resp.Result.Tools[i] = c
+				replaced++
+			}
+		}
+	}
+	if replaced != len(changed) {
+		t.Fatalf("v0.13.0 changes replaced %d of %d tools", replaced, len(changed))
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 const toolsListReq = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 
 // sameToolsAsV080 报告 tools/list 与 v0.8.0 的快照一致：除 ask 外逐字节相同（顺序、描述、参数）；ask 只多了 REQ-009 的
-// 图片参数（attachments，question 不再是 schema 必填），其余参数不变。
+// 图片参数（attachments，question 不再是 schema 必填），其余参数不变。v0.13.0（REQ-013）有意修改了 list_ticket_types、
+// create_ticket 的描述与 create_ticket 的 content / fields 参数说明（统一工单模板），新文案见 testdata/mcp_tools_v0.13.0_changed.json，
+// 比较前用它替换快照中的这两个工具，其余仍须与 v0.8.0 一致。
 func sameToolsAsV080(t *testing.T, got, golden string) bool {
 	t.Helper()
+	golden = withV0130Changes(t, golden)
 	type tool = map[string]json.RawMessage
 	split := func(s string) (rest string, ask tool) {
 		var resp struct {

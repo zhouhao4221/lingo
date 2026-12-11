@@ -30,6 +30,8 @@ type Tx interface {
 	Update(ctx context.Context, t *Ticket) error
 	// Insert 新建工单，回填 ID、CreatedAt、UpdatedAt。
 	Insert(ctx context.Context, t *Ticket) error
+	// SetSubmitter 保存提出人快照中的业务账号、岗位与角色（REQ-013 旧单补录，见 Service.refreshSubmitter）。
+	SetSubmitter(ctx context.Context, id int64, account, position, role string) error
 	// Project 按 key 查找已启用的项目；不存在返回 ErrNotFound。
 	Project(ctx context.Context, key string) (*Project, error)
 	// Repo 在项目内按 "owner/name"（不区分大小写）查找已启用的仓库；不属于该项目返回 ErrNotFound。
