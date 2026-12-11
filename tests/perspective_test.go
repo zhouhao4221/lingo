@@ -40,17 +40,17 @@ func TestPerspectivesFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	biz := lingo.User{ID: "b1", Name: "张三", Email: "zhang@example.com", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveBusiness}
-	expert := lingo.User{ID: "e1", Name: "李四", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveExpert}
+	biz := lingo.User{ID: "b1", Account: "b1", Name: "张三", Email: "zhang@example.com", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveBusiness}
+	expert := lingo.User{ID: "e1", Account: "e1", Name: "李四", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveExpert}
 
 	tk, err := l.CreateTicket(ctx, alice, lingo.TicketInput{Type: lingo.TicketFeature, Content: "希望支持导出 Excel"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.AddPerspective(ctx, lingo.User{ID: "x", Role: lingo.RoleExternal, Perspective: "boss"}, tk.ID, "a"); !errors.Is(err, lingo.ErrInvalidInput) {
+	if _, err := l.AddPerspective(ctx, lingo.User{ID: "x", Name: "x", Account: "x", Role: lingo.RoleExternal, Perspective: "boss"}, tk.ID, "a"); !errors.Is(err, lingo.ErrInvalidInput) {
 		t.Errorf("bad perspective: %v", err)
 	}
-	if _, err := l.AddPerspective(ctx, lingo.User{ID: "u9", Role: lingo.RoleExternal}, tk.ID, "x"); !errors.Is(err, lingo.ErrForbidden) {
+	if _, err := l.AddPerspective(ctx, lingo.User{ID: "u9", Name: "u9", Account: "u9", Role: lingo.RoleExternal}, tk.ID, "x"); !errors.Is(err, lingo.ErrForbidden) {
 		t.Errorf("hook denial: %v", err)
 	}
 	if _, err := l.AddPerspective(ctx, biz, tk.ID, "影响华东 30 家门店"); err != nil {
@@ -74,7 +74,10 @@ func TestPerspectivesFlow(t *testing.T) {
 	body, _ := g.created[0]["body"].(string)
 	nLabels := len(g.created[0]["labels"].([]any))
 	g.mu.Unlock()
-	for _, want := range []string{"<!-- lingo:perspectives -->", "#### 使用者反馈\n\n**Alice · ", "原始提交见正文", "#### 业务补充\n\n**张三 · ",
+	if strings.Contains(body, "原始提交见正文") || strings.Contains(body, "#### 使用者反馈") {
+		t.Errorf("hollow first perspective rendered:\n%s", body)
+	}
+	for _, want := range []string{"### 提出人\n\n- 姓名：Alice\n", "### 原始描述\n\n希望支持导出 Excel", "<!-- lingo:perspectives -->", "#### 业务补充\n\n**张三 · ",
 		"> 影响华东 30 家门店", "> 缺少：决策意见", "<!-- /lingo:perspectives -->"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("issue body missing %q:\n%s", want, body)
@@ -121,7 +124,7 @@ func TestPerspectivesFlow(t *testing.T) {
 	if _, err := l.AddPerspective(ctx, expert, tk.ID, "建议异步生成，避免超时"); err != nil {
 		t.Fatal(err)
 	}
-	lead := lingo.User{ID: "l1", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveLeader}
+	lead := lingo.User{ID: "l1", Name: "l1", Account: "l1", Role: lingo.RoleExternal, Perspective: lingo.PerspectiveLeader}
 	if _, err := l.AddPerspective(ctx, lead, tk.ID, "本月上线，P1"); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +206,7 @@ func newPerspectiveLingo(t *testing.T, g *giteaServer) (*lingo.Lingo, *sql.DB) {
 			if r.Header.Get("X-User") == "" {
 				return lingo.User{}, errors.New("anonymous")
 			}
-			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role")),
+			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role")),
 				Perspective: lingo.Perspective(r.Header.Get("X-Perspective"))}, nil
 		},
 		AuthorizePerspective: func(context.Context, lingo.User, lingo.Ticket, bool) error { return nil },
@@ -324,7 +327,7 @@ func TestPerspectivesConcurrentWebhookAndEvents(t *testing.T) {
 	if got := count(alice); got != n+1 {
 		t.Errorf("owner sees %d perspective events", got)
 	}
-	if got := count(lingo.User{ID: "c1", Role: lingo.RoleExternal}); got != 0 {
+	if got := count(lingo.User{ID: "c1", Name: "c1", Account: "c1", Role: lingo.RoleExternal}); got != 0 {
 		t.Errorf("other external sees %d perspective events", got)
 	}
 }

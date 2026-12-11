@@ -25,7 +25,7 @@ func sampleSet() *ticket.PerspectiveSet {
 func TestPerspectiveSection(t *testing.T) {
 	s := perspectiveSection(sampleSet())
 	for _, want := range []string{
-		perspectivesStart + "\n### 需求视角补充", "#### 使用者反馈\n\n**王五 · 2026-11-21 08:30 UTC**\n\n原始提交见正文",
+		perspectivesStart + "\n### 需求视角补充",
 		"#### 业务补充\n\n**张\\[三\\] · 2026-11-21 09:30 UTC**\n\n> 影响 30 家  门店", "**2026-11-21 10:30 UTC**\n\n> 第二段",
 		"> 缺少：专家意见、决策意见\n" + perspectivesEnd,
 	} {
@@ -33,13 +33,21 @@ func TestPerspectiveSection(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "原文不应出现") || strings.Contains(s, "secret-id") || strings.Count(s, "lingo:perspectives") != 2 || strings.Contains(s, "#### 专家意见") {
+	// 首段原始提交不重复（空洞视角不显示）：没有“使用者反馈”分段，也不出现“原始提交见正文”
+	if strings.Contains(s, "原文不应出现") || strings.Contains(s, "secret-id") || strings.Count(s, "lingo:perspectives") != 2 ||
+		strings.Contains(s, "#### 专家意见") || strings.Contains(s, "使用者反馈") || strings.Contains(s, "原始提交见正文") {
 		t.Errorf("section:\n%s", s)
 	}
 	set := sampleSet()
 	set.Missing, set.Ticket.Type = nil, ticket.TypeFeature
 	if strings.Contains(perspectiveSection(set), "缺少") {
 		t.Error("missing note without missing perspectives")
+	}
+	// 只有首段、不缺视角：不写区块
+	only := sampleSet()
+	only.Items, only.Missing = only.Items[:1], nil
+	if s := perspectiveSection(only); s != "" {
+		t.Errorf("hollow block rendered:\n%s", s)
 	}
 	set.Ticket.Type = ticket.TypeBug
 	if perspectiveSection(set) != "" || perspectiveLabels("lingo", set) != nil {
@@ -77,8 +85,9 @@ func TestWithPerspectives(t *testing.T) {
 
 func TestIssueBodyPerspectivesBeforeMeta(t *testing.T) {
 	tk := &ticket.Ticket{ID: 8, ProjectKey: "demo", Type: ticket.TypeFeature, Body: "要导出 <!-- lingo:perspectives -->x<!-- /lingo:perspectives -->"}
-	body := IssueBody(tk, nil, nil, "", "", "", perspectiveSection(sampleSet()))
-	if i, j := strings.Index(body, perspectivesStart), strings.Index(body, "---\n"); i < 0 || i > j {
+	body := IssueBody(IssueContent{Ticket: tk, Submitter: ticket.Submitter{Name: "王五", Account: "wangwu"},
+		Perspectives: perspectiveSection(sampleSet())})
+	if i, j := strings.Index(body, perspectivesStart), strings.Index(body, "<details><summary>技术上下文"); i < 0 || i > j {
 		t.Errorf("block not before meta:\n%s", body)
 	}
 	if strings.Count(body, perspectivesStart) != 1 || strings.Count(body, perspectivesEnd) != 1 || gitea.ParseTicketMarker(body) != 8 {

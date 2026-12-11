@@ -24,7 +24,7 @@ func headerAuth(r *http.Request) (lingo.User, error) {
 	if r.Header.Get("X-User") == "" {
 		return lingo.User{}, errors.New("anonymous")
 	}
-	return lingo.User{ID: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
+	return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
 }
 
 func ref(id, name, ctype string) map[string]any {
@@ -83,7 +83,7 @@ func TestAttachmentsAndCommentsFlow(t *testing.T) {
 	}
 
 	runLingo(t, l)
-	alice := lingo.User{ID: "u1", Role: lingo.RoleExternal}
+	alice := lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleExternal}
 	waitTicket(t, l, alice, id, "open")
 	waitFor(t, func() bool {
 		g.mu.Lock()
@@ -170,7 +170,7 @@ func TestAttachmentLinksWithoutFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice := lingo.User{ID: "u1", Role: lingo.RoleExternal}
+	alice := lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleExternal}
 	tk, err := l.CreateTicket(context.Background(), alice, lingo.TicketInput{Type: lingo.TicketBug, Content: "导出失败",
 		Attachments: []lingo.Attachment{{ID: "a", Name: "a.png", URL: "https://app.example.com/files/a", ContentType: "image/png"}, {ID: "b"}}})
 	if err != nil {

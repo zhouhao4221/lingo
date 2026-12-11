@@ -23,7 +23,7 @@ func scopedHeaderUser(r *http.Request) (lingo.User, error) {
 	if r.Header.Get("X-User") == "" {
 		return lingo.User{}, errors.New("anonymous")
 	}
-	u := lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}
+	u := lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}
 	if s := r.Header.Get("X-Scopes"); s != "" {
 		u.Scopes = strings.Split(s, ",")
 	}
@@ -70,14 +70,14 @@ func TestDataToolAuditScope(t *testing.T) {
 	db := testDB(t, true)
 	ctx := context.Background()
 	crm := newToolLingo(t, db, orderTool("crm"))
-	alice := lingo.User{ID: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
+	alice := lingo.User{ID: "alice", Name: "alice", Account: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
 	res, err := crm.CallTool(ctx, alice, "get_order", json.RawMessage(`{"order_id":"1024"}`))
 	if err != nil || res.Truncated || strings.Contains(string(res.Data), "13800000000") || !strings.Contains(string(res.Data), `"owner":"alice"`) {
 		t.Fatalf("CallTool = %s, %v", res.Data, err)
 	}
 	// 未声明归属的调用（另一个实例注册的同名工具不声明项目）
 	plain := newToolLingo(t, db, orderTool(""))
-	bob := lingo.User{ID: "bob", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
+	bob := lingo.User{ID: "bob", Name: "bob", Account: "bob", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
 	if _, err := plain.CallTool(ctx, bob, "get_order", json.RawMessage(`{"order_id":"2048"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestDataToolAuditScope(t *testing.T) {
 		t.Fatalf("invalid input: %v", err)
 	}
 	// 声明的项目调用人无权访问：与工具不存在相同
-	hrOnly := lingo.User{ID: "carol", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"hr"}}
+	hrOnly := lingo.User{ID: "carol", Name: "carol", Account: "carol", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"hr"}}
 	_, errProject := crm.CallTool(ctx, hrOnly, "get_order", json.RawMessage(`{"order_id":"1"}`))
 	_, errMissing := crm.CallTool(ctx, hrOnly, "no_such_tool", nil)
 	if !errors.Is(errProject, lingo.ErrNotFound) || errProject.Error() != errMissing.Error() {
@@ -115,10 +115,10 @@ func TestDataToolAuditScope(t *testing.T) {
 		}
 		return out
 	}
-	reviewerCRM := lingo.User{ID: "rev", Role: lingo.RoleReviewer, Projects: []string{"crm"}}
-	reviewerAll := lingo.User{ID: "rev2", Role: lingo.RoleReviewer}
-	adminHR := lingo.User{ID: "adm", Role: lingo.RoleAdmin, Projects: []string{"hr"}}
-	agent := lingo.User{ID: "bot", Role: lingo.RoleAgent, Projects: []string{"crm"}}
+	reviewerCRM := lingo.User{ID: "rev", Name: "rev", Account: "rev", Role: lingo.RoleReviewer, Projects: []string{"crm"}}
+	reviewerAll := lingo.User{ID: "rev2", Name: "rev2", Account: "rev2", Role: lingo.RoleReviewer}
+	adminHR := lingo.User{ID: "adm", Name: "adm", Account: "adm", Role: lingo.RoleAdmin, Projects: []string{"hr"}}
+	agent := lingo.User{ID: "bot", Name: "bot", Account: "bot", Role: lingo.RoleAgent, Projects: []string{"crm"}}
 	cases := []struct {
 		name string
 		u    lingo.User
@@ -178,7 +178,7 @@ func TestDataToolInterruptRecovery(t *testing.T) {
 		return inner(ctx, u, in)
 	}
 	busy := newToolLingo(t, db, slow)
-	alice := lingo.User{ID: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
+	alice := lingo.User{ID: "alice", Name: "alice", Account: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
 	callDone := make(chan error, 1)
 	go func() {
 		_, err := busy.CallTool(ctx, alice, "slow_order", json.RawMessage(`{"order_id":"1"}`))
@@ -258,12 +258,55 @@ func mcpRaw(t *testing.T, h http.Handler, hdr map[string]string, body string) st
 	return w.Body.String()
 }
 
+// withV0130Changes 用 testdata/mcp_tools_v0.13.0_changed.json 中的工具（按名称）替换 v0.8.0 快照中的同名工具，顺序不变。
+func withV0130Changes(t *testing.T, golden string) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/mcp_tools_v0.13.0_changed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &changed); err != nil || len(changed) != 2 {
+		t.Fatalf("v0.13.0 changes: %v (%d tools)", err, len(changed))
+	}
+	var resp struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      int    `json:"id"`
+		Result  struct {
+			Tools []map[string]json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(golden), &resp); err != nil {
+		t.Fatal(err)
+	}
+	replaced := 0
+	for i, x := range resp.Result.Tools {
+		for _, c := range changed {
+			if string(x["name"]) == string(c["name"]) {
+				resp.Result.Tools[i] = c
+				replaced++
+			}
+		}
+	}
+	if replaced != len(changed) {
+		t.Fatalf("v0.13.0 changes replaced %d of %d tools", replaced, len(changed))
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 const toolsListReq = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 
 // sameToolsAsV080 报告 tools/list 与 v0.8.0 的快照一致：除 ask 外逐字节相同（顺序、描述、参数）；ask 只多了 REQ-009 的
-// 图片参数（attachments，question 不再是 schema 必填），其余参数不变。
+// 图片参数（attachments，question 不再是 schema 必填），其余参数不变。v0.13.0（REQ-013）有意修改了 list_ticket_types、
+// create_ticket 的描述与 create_ticket 的 content / fields 参数说明（统一工单模板），新文案见 testdata/mcp_tools_v0.13.0_changed.json，
+// 比较前用它替换快照中的这两个工具，其余仍须与 v0.8.0 一致。
 func sameToolsAsV080(t *testing.T, got, golden string) bool {
 	t.Helper()
+	golden = withV0130Changes(t, golden)
 	type tool = map[string]json.RawMessage
 	split := func(s string) (rest string, ask tool) {
 		var resp struct {
@@ -381,7 +424,7 @@ func TestDataToolMCP(t *testing.T) {
 	if !strings.Contains(bad, "invalid arguments: parameter order_id must be string") || strings.Contains(bad, "98765") {
 		t.Errorf("invalid args = %s", bad)
 	}
-	rs, err := l.ListDataRequests(ctx, lingo.User{ID: "u1", Role: lingo.RoleAgent}, lingo.DataRequestFilter{})
+	rs, err := l.ListDataRequests(ctx, lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleAgent}, lingo.DataRequestFilter{})
 	if err != nil || len(rs) != 4 {
 		t.Fatalf("audit = %+v, %v", rs, err)
 	}
@@ -450,7 +493,7 @@ func TestDataToolAssistant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice := lingo.User{ID: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
+	alice := lingo.User{ID: "alice", Name: "alice", Account: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
 	conv, err := l.CreateConversation(ctx, alice, "")
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +569,7 @@ func TestDataToolAssistant(t *testing.T) {
 	}
 
 	// 没有 order:read 的用户：意图解析的提示词与输入同未注册工具的实例完全一致
-	bob := lingo.User{ID: "bob", Role: lingo.RoleExternal}
+	bob := lingo.User{ID: "bob", Name: "bob", Account: "bob", Role: lingo.RoleExternal}
 	m2 := &toolModel{}
 	plain, err := lingo.New(lingo.Config{DB: db, Model: m2, Projects: toolProjects, Authenticate: scopedHeaderUser,
 		SkipSelfCheck: true, ReconcileInterval: -1})
@@ -565,7 +608,7 @@ func TestDataToolNoToolsIntentFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := lingo.User{ID: "u1", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
+	u := lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
 	c, err := l.CreateConversation(ctx, u, "")
 	if err != nil {
 		t.Fatal(err)
@@ -617,13 +660,13 @@ func TestDataToolReviewFixes(t *testing.T) {
 	if hidden, missing := call("get_order"), call("no_such_tool"); hidden != missing {
 		t.Errorf("hidden differs from missing:\n%s\n%s", hidden, missing)
 	}
-	rs, err := l.ListDataRequests(ctx, lingo.User{ID: "mallory", Role: lingo.RoleExternal}, lingo.DataRequestFilter{})
+	rs, err := l.ListDataRequests(ctx, lingo.User{ID: "mallory", Name: "mallory", Account: "mallory", Role: lingo.RoleExternal}, lingo.DataRequestFilter{})
 	if err != nil || len(rs) != 1 || rs[0].Status != "denied" || rs[0].Reason != "forbidden" || rs[0].Channel != "mcp" || rs[0].Args != nil {
 		t.Errorf("mcp denial audit = %+v, %v", rs, err)
 	}
 
 	// 2. 业务拒绝 / 无数据：调用方得到 ErrNotFound，审计保留原因，不计入熔断
-	u := lingo.User{ID: "u1", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
+	u := lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleExternal, Scopes: []string{"order:read"}}
 	for i := 0; i < 6; i++ {
 		outcome = fmt.Errorf("not visible to this user: %w", lingo.ErrForbidden)
 		if i%2 == 1 {

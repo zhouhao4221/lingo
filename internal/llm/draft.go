@@ -40,27 +40,26 @@ type FieldSpec struct {
 
 // DraftInput 是待整理的工单内容。不包含提交人身份信息。
 type DraftInput struct {
-	Type        string // consult | bug | feature
-	Title       string
-	Body        string
-	Fields      map[string][]string // 提交人已填的模板字段
-	Context     map[string]string   // 页面、浏览器、版本等环境
-	Version     string
-	TitlePrefix string      // 模板的标题前缀，由调用方拼接，模型不必重复
-	Template    []FieldSpec // 仓库 Issue 表单模板的字段；为空表示没有表单模板
+	Type     string // consult | bug | feature
+	Title    string
+	Body     string
+	Fields   map[string][]string // 提交人已填的模板字段
+	Context  map[string]string   // 页面、浏览器、版本等环境
+	Version  string
+	Template []FieldSpec // 统一模板的段落（ticket.FormFor）；为空表示只整理标题
 }
 
 // Draft 是整理后的 Issue 内容。
 type Draft struct {
-	Title       string
-	Description string              // 整理后的问题描述
-	Fields      map[string][]string // 合并后的模板字段：提交人已填的保持原值，模型只补空缺
+	Title   string
+	Fields  map[string][]string // 合并后的模板段落：提交人已填的保持原值，模型只补空缺
+	Pending []string            // 业务不明、需提出人确认的事项（最多 maxPending 条）
 }
 
 // ErrNotCalled 表示没有调用到模型（未配置、提示词构造失败），不计入用量。
 var ErrNotCalled = errors.New("llm: model not called")
 
-// Drafter 用轻量模型把工单整理为结构清晰的 Issue：生成标题、从自由描述中抽取模板字段、整理描述。
+// Drafter 用轻量模型把工单整理为结构清晰的 Issue：生成标题、把自然描述整理到模板段落、列出待确认事项。
 // 输出逐项校验（字段 ID、选项须来自模板），不合格的丢弃；提交人已填的字段不改。
 type Drafter struct {
 	Chat Chat
@@ -70,20 +69,25 @@ const (
 	maxInputRunes = 8000 // 送给模型的正文上限
 	maxTitleRunes = 120
 	maxFieldRunes = 4000
+	maxPending    = 5
+	maxPendRunes  = 200
 )
 
 const draftSystemPrompt = `你是软件研发团队的工单整理助手。用户提交的反馈会被转成 Gitea Issue 交给研发处理。
-你的任务是把反馈整理清楚，不是回答问题，也不是给出解决方案。
+你的任务是把用户的自然描述按模板段落整理清楚，不是回答问题，也不是给出解决方案。
 
 规则：
-1. 只依据用户提供的内容整理，绝不编造现象、步骤、版本、环境等事实；内容里没有的就留空。
+1. 只依据用户提供的内容整理，绝不编造或推测业务场景、现象、步骤、期望、验收标准、版本、环境等事实；
+   内容里没有依据的段落不要输出（Issue 中会标为“待确认”）。
 2. 使用用户的语言（中文反馈用中文）。
-3. title：一句话概括问题，具体、可检索，不超过 60 个字，不要加类型前缀或标点结尾。
-4. description：把用户的描述整理成条理清楚的 Markdown（可用列表），保留所有有用的细节、报错原文与数字，去掉寒暄与重复。
-5. fields：只能使用给定模板中的字段 id；dropdown / checkboxes 的值只能从该字段的 options 中原样选择；
-   能从用户内容中明确得到的才填写，用户已填写的字段不要输出。
-6. 不要输出任何个人信息（姓名、手机号、邮箱、账号、地址）；用户内容中出现的个人信息不要写进结果。
-7. 只输出一个 JSON 对象，不要输出其他文字：{"title": "...", "description": "...", "fields": {"字段id": ["值"]}}`
+3. title：一句话概括，具体、可检索，不超过 60 个字，不要加类型前缀或标点结尾。
+4. fields：只能使用给定模板中的段落 id；每段只写属于这一段的内容，保留有用的细节、报错原文与数字，可用 Markdown 列表，
+   去掉寒暄与重复；用户已填写的段落不要输出。
+5. pending：业务不明、需要提出人确认的地方（例如不清楚是哪个业务环节、期望结果或验收口径不明确），每条一句话的问题，
+   最多 5 条；描述已经清楚时输出空数组。
+6. 不要输出任何个人信息（姓名、手机号、邮箱、账号、地址）；用户内容中出现的个人信息不要写进结果，
+   尤其不要把手机号、邮箱写进 fields 的任何段落或 pending。
+7. 只输出一个 JSON 对象，不要输出其他文字：{"title": "...", "fields": {"段落id": "..."}, "pending": ["..."]}`
 
 // DraftIssue 调用模型整理工单，另返回 token 用量（出错时为已知部分）；模型出错或输出不合格时返回错误，
 // 调用方应退回原内容。
@@ -138,22 +142,22 @@ func draftPrompt(in DraftInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "仓库的 Issue 模板（JSON）：\n\n" + string(tmpl) + "\n\n请整理下面的用户反馈（JSON）：\n\n" + string(ticket), nil
+	return "工单模板（JSON）：\n\n" + string(tmpl) + "\n\n请整理下面的用户反馈（JSON）：\n\n" + string(ticket), nil
 }
 
 // parseDraft 解析并校验模型输出。
 func parseDraft(out string, in DraftInput) (*Draft, error) {
 	type rawDraft struct {
-		Title       string         `json:"title"`
-		Description string         `json:"description"`
-		Fields      map[string]any `json:"fields"`
+		Title   string         `json:"title"`
+		Fields  map[string]any `json:"fields"`
+		Pending []any          `json:"pending"`
 	}
-	// 模型可能在 JSON 前后加说明或代码围栏：从每个 "{" 起尝试解码，取第一个含 title 或 description 的对象
+	// 模型可能在 JSON 前后加说明或代码围栏：从每个 "{" 起尝试解码，取第一个含 title 或 fields 的对象
 	var raw rawDraft
 	found := false
 	for i := strings.IndexByte(out, '{'); i >= 0; {
 		var r rawDraft
-		if err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&r); err == nil && (r.Title != "" || r.Description != "") {
+		if err := json.NewDecoder(strings.NewReader(out[i:])).Decode(&r); err == nil && (r.Title != "" || len(r.Fields) > 0) {
 			raw, found = r, true
 			break
 		}
@@ -166,11 +170,17 @@ func parseDraft(out string, in DraftInput) (*Draft, error) {
 	if !found {
 		return nil, errors.New("llm: draft is not JSON")
 	}
-	d := &Draft{Title: oneLine(raw.Title), Description: strings.TrimSpace(raw.Description), Fields: map[string][]string{}}
+	d := &Draft{Title: oneLine(raw.Title), Fields: map[string][]string{}}
 	if d.Title == "" || utf8.RuneCountInString(d.Title) > maxTitleRunes {
 		d.Title = in.Title // 标题缺失或过长：保留原标题
 	}
-	d.Description = textutil.Clip(d.Description, maxInputRunes)
+	for _, p := range raw.Pending {
+		if s, ok := p.(string); ok && len(d.Pending) < maxPending {
+			if s = oneLine(s); s != "" {
+				d.Pending = append(d.Pending, textutil.Clip(s, maxPendRunes))
+			}
+		}
+	}
 	for id, vs := range in.Fields {
 		d.Fields[id] = vs // 提交人已填的字段原样保留
 	}

@@ -139,19 +139,19 @@ func (l *Lingo) mcpTools() []mcp.Tool {
 		tool("list_projects", "列出可对接的项目及其仓库。提交工单、查询版本时用 project（项目 key）与 repo（owner/name）指定范围。",
 			`{"type":"object","properties":{}}`,
 			func(ctx context.Context, u User, _ none) (any, error) { return list(l.ListProjects(ctx, u)) }),
-		tool("list_ticket_types", "列出可提交的工单类型与各自的表单字段（取自仓库 Issue 模板）。create_ticket 的 fields 按字段 id 填写。",
+		tool("list_ticket_types", "列出可提交的工单类型与各自的表单段落（灵工统一模板：需求为业务场景 / 期望结果 / 验收标准，问题为业务场景 / 实际表现 / 正常结果，咨询为业务场景 / 具体疑问 / 已知情况）。create_ticket 的 fields 按段落 id 填写，也可只写 content。",
 			`{"type":"object","properties":{"project":{"type":"string"},"repo":{"type":"string"}}}`,
 			func(ctx context.Context, u User, a struct{ Project, Repo string }) (any, error) {
 				return list(l.TicketTypes(ctx, u, a.Project, a.Repo))
 			}),
-		tool("create_ticket", "以当前用户身份提交工单（咨询 / Bug / 需求）。按项目设置自动转出到 Gitea，或进入待后台确认。",
+		tool("create_ticket", "以当前用户身份提交工单（咨询 / Bug / 需求）。按项目设置自动转出到 Gitea，或进入待后台确认。转出的 Issue 首段公开当前用户的姓名、业务账号与岗位；缺姓名或业务账号的工单只能留在待确认。只依据用户说过的内容填写，不要编造。",
 			`{"type":"object","required":["type"],"properties":{
 				"project":{"type":"string","description":"项目 key，缺省为默认项目"},
 				"repo":{"type":"string","description":"owner/name，缺省为项目默认仓库"},
 				"type":`+typeEnum+`,
 				"title":{"type":"string","description":"缺省取正文首行"},
-				"content":{"type":"string","description":"问题描述"},
-				"fields":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}},"description":"表单字段 id → 值"},
+				"content":{"type":"string","description":"用户的自然描述（原话），转出时折叠附在 Issue 中"},
+				"fields":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}},"description":"模板段落 id（scene / expected / acceptance / actual / normal / question / known）→ 值；不清楚的不填"},
 				"context":{"type":"object","additionalProperties":{"type":"string"},"description":"页面、浏览器等环境；不要放个人信息"},
 				"version":{"type":"string","description":"正在使用的版本"}}}`,
 			func(ctx context.Context, u User, a struct {

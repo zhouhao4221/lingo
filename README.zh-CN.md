@@ -14,11 +14,11 @@
 
 - **反馈工单**：咨询 / Bug / 需求，支持文字、表单字段、截图与附件（灵工只存附件引用，文件在接入方自己的附件系统中，可经 `Config.FetchAttachment` 读取后上传到 Gitea，读取时会传入提交人 ID 供接入方校验归属）；接口按接入方自建的弹窗组件设计
 - **后台确认**：转出到 Gitea、直接答复、合并或驳回；按项目与类型的自动 / 手动开关；超时提醒
-- **工单整理**：可选的轻量模型生成清晰标题、从自由描述中抽取表单字段、整理描述（按模板逐项校验，并保留原始描述）
-- **Gitea 对接**：按仓库 Issue 表单模板建单、评论双向同步、识别 PR 合并、按提交包含关系关联版本、上线信号（Actions 工作流、提交状态或 `MarkDeployed`）
+- **工单整理**：可选的轻量模型生成清晰标题、把自然描述整理到统一模板的段落（不编造，没有依据的写“待确认”，原话折叠保留）
+- **Gitea 对接**：按统一工单模板建单（首段公开提出人姓名、业务账号、岗位）、评论双向同步、识别 PR 合并、按提交包含关系关联版本、上线信号（Actions 工作流、提交状态或 `MarkDeployed`）
 - **可靠同步**：Webhook 验签、去重、异步处理；定时对账补齐漏掉的投递；启动自检与可选的 Webhook 自动注册
 - **进展通知**：事件投递给你的 `Notifier`（至少一次，带事件 ID），并提供变更流；被合并工单的提交人随目标工单收到进展
-- **数据隔离**：一切按调用者的用户 ID、角色与项目隔离；提交人身份不会写入 Gitea
+- **数据隔离**：一切按调用者的用户 ID、角色与项目隔离；写入 Gitea 的只有 Issue 首段的提出人姓名、业务账号与岗位（不含手机号、邮箱与用户 ID）
 - **知识问答**：用自然语言问工单进展、修复版本、近期发版，回答附引用；对话中给工单留言须确认；会话只有本人可见，支持流式输出（见下文「知识问答」）
 - **业务数据工具**：接入方注册只读 Tool，问答与 MCP 以提问人的身份代查业务数据，权限预校验、脱敏、审计（见下文「业务数据工具」）
 - **MCP Server**：同样的能力以 MCP 工具提供给 AI 客户端与研发 Agent（Agent 可直接回复提交人）
@@ -268,7 +268,7 @@ l, err := lingo.New(lingo.Config{ /* … */ Tools: []lingo.Tool{orderTool, leave
 
 | 接口 | 说明 |
 |---|---|
-| `GET /projects`、`GET /ticket-types` | 项目与仓库；工单类型及 Issue 模板表单字段 |
+| `GET /projects`、`GET /ticket-types` | 项目与仓库；工单类型及统一模板表单段落 |
 | `POST /tickets`、`GET /tickets/mine`、`GET /tickets/{id}`、`POST /tickets/{id}/comments` | 提交、列表、详情（含评论与附件）、补充 |
 | `GET /knowledge/search?q=&project=&limit=`；`GET` / `POST /knowledge`、`PUT` / `DELETE /knowledge/{id}`、`POST /knowledge/{id}/disable\|enable`、`POST /knowledge/disable-by-ticket`、`POST /knowledge/{id}/approve\|reject`、`GET /knowledge/unanswered` | 知识库：检索（所有角色）；维护与审核（reviewer / admin） |
 | `GET /data-requests?tool=&user_id=&status=&since=&until=&before=&limit=` | 业务数据工具调用审计：本人的，以及 reviewer / admin 明确负责的项目内的 |

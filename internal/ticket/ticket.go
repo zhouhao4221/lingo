@@ -99,6 +99,9 @@ type Ticket struct {
 	UserID          string // 提交人（接入方用户 ID）
 	UserName        string // 提交人姓名快照，仅展示
 	UserEmail       string
+	UserAccount     string // 提交人业务账号快照（lingo.User.Account），Issue 首段公开展示
+	UserPosition    string // 提交人岗位快照（lingo.User.Position），Issue 首段公开展示，缺失写“未登记”
+	UserRole        string // 提交人角色快照；agent（机器人服务账号）提交的工单不能转出。升级前的工单为空
 	UserPerspective string // 提交人视角快照（首段视角），取值见 PerspectiveOrder
 	IssueNumber     int64  // 主 Issue 编号，Issue 创建前为 0
 	MergedInto      int64

@@ -315,6 +315,11 @@ func (m *memStore) LockByID(_ context.Context, id int64) (*Ticket, error) {
 }
 
 func (m *memStore) Update(_ context.Context, t *Ticket) error { *m.tickets[t.ID] = *t; return nil }
+func (m *memStore) SetSubmitter(_ context.Context, id int64, account, position, role string) error {
+	t := m.tickets[id]
+	t.UserAccount, t.UserPosition, t.UserRole = account, position, role
+	return nil
+}
 func (m *memStore) RepointMerged(_ context.Context, from, to int64) error {
 	for _, t := range m.tickets {
 		if t.MergedInto == from {

@@ -105,7 +105,7 @@ func TestRunHealthy(t *testing.T) {
 		workflow: []*gitea.Workflow{{Path: ".gitea/workflows/deploy.yml"}}}
 	rs := Run(context.Background(), Options{Gitea: f, Pings: f, LabelPrefix: "lingo", WebhookURL: "https://app/wh", WebhookSecret: "s",
 		AutoRegister: true, PingWait: 2 * time.Second,
-		Repos: []Repo{{Name: "demo/api", Templates: map[string]string{"bug": "bug.yaml"}, DeployWorkflow: "deploy.yml"}}})
+		Repos: []Repo{{Name: "demo/api", DeployWorkflow: "deploy.yml"}}})
 	for _, r := range rs {
 		if r.Level != OK {
 			t.Errorf("%s %s: %s %s", r.Repo, r.Item, r.Level, r.Message)
@@ -133,7 +133,7 @@ func TestRunProblems(t *testing.T) {
 		"demo/api|permission": Error, // read
 		"demo/api|webhook":    Error, // 未开启自动注册、Webhook 不完整
 		"demo/api|workflow":   Warn,  // 版本不支持 Actions
-		"demo/api|templates":  Error,
+		"demo/api|templates":  Warn,  // Repo.Templates 已废弃、被忽略
 		"demo/docs|repo":      Error, // Issue 未启用
 		"demo/gone|repo":      Error, // 不可访问
 		"demo/old|repo":       Error, // 已归档
@@ -173,8 +173,8 @@ func TestTemplateFallbackAndLock(t *testing.T) {
 	f := &fake{version: "1.27.0", perm: "write", pings: map[string]time.Time{}, repos: map[string]*gitea.Repository{"demo/api": {HasIssues: true}},
 		tmpls: []*gitea.IssueTemplate{{FileName: "bug_report.yaml", Labels: gitea.StringList{"type/bug"}}}}
 	m := byItem(Run(context.Background(), Options{Gitea: f, Pings: f, Repos: []Repo{{Name: "demo/api", Templates: map[string]string{"bug": "bug.yaml"}}}}))
-	if m["demo/api|templates"].Level != Warn {
-		t.Errorf("fallback template = %+v", m["demo/api|templates"])
+	if r := m["demo/api|templates"]; r.Level != Warn || !strings.Contains(r.Message, "deprecated") {
+		t.Errorf("deprecated templates = %+v", r)
 	}
 	rs := Run(context.Background(), Options{Gitea: f, Pings: f, Repos: []Repo{{Name: "demo/api"}},
 		Lock: func(context.Context) (func(), bool, error) { return nil, false, nil }})

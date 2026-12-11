@@ -499,7 +499,7 @@ func TestModelContentReextract(t *testing.T) {
 	before := oldRow()
 
 	// 权限：external / agent 403；越项目与不存在 404；先于查找
-	scoped := lingo.User{ID: "r2", Name: "R2", Role: lingo.RoleReviewer, Projects: []string{"other"}}
+	scoped := lingo.User{ID: "r2", Account: "r2", Name: "R2", Role: lingo.RoleReviewer, Projects: []string{"other"}}
 	for _, c := range []struct {
 		u    lingo.User
 		id   int64

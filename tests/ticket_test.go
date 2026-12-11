@@ -229,8 +229,8 @@ func waitTicket(t *testing.T, l *lingo.Lingo, u lingo.User, id int64, status str
 }
 
 var (
-	alice = lingo.User{ID: "u1", Name: "Alice", Email: "alice@example.com", Role: lingo.RoleExternal}
-	rita  = lingo.User{ID: "r1", Name: "Rita", Role: lingo.RoleReviewer}
+	alice = lingo.User{ID: "u1", Account: "u1", Name: "Alice", Email: "alice@example.com", Position: "出纳", Role: lingo.RoleExternal}
+	rita  = lingo.User{ID: "r1", Account: "r1", Name: "Rita", Role: lingo.RoleReviewer}
 )
 
 func TestCreateTicketAutoForwardCreatesIssue(t *testing.T) {
@@ -255,15 +255,18 @@ func TestCreateTicketAutoForwardCreatesIssue(t *testing.T) {
 	req := g.created[0]
 	g.mu.Unlock()
 	body, _ := req["body"].(string)
-	for _, want := range []string{"### 发生了什么\n\n登录后白屏", "### 版本\n\n2.3.1", "### 补充说明", "- 项目：demo", "- page：/login", "<!-- lingo:ticket="} {
+	// 统一模板（待办 #1040）：首段公开提出人（不含邮箱），仓库模板被忽略，旧字段 ID 照原样附上，原话与技术上下文折叠
+	for _, want := range []string{"### 提出人\n\n- 姓名：Alice\n- 业务账号：u1\n- 岗位：出纳\n\n", "### 业务场景\n\n待确认",
+		"### 实际表现\n\n待确认", "### version\n\n2.3.1", "### what\n\n登录后白屏", "<summary>提出人原话</summary>\n\n补充：只在 Safari 出现",
+		"<summary>技术上下文</summary>\n\n- 项目：demo\n- 版本：2.3.1\n- page：/login", "<!-- lingo:ticket="} {
 		if !strings.Contains(body, want) {
 			t.Errorf("issue body missing %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "Alice") || strings.Contains(body, "alice@example.com") {
-		t.Errorf("issue body leaks submitter identity:\n%s", body)
+	if strings.Contains(body, "alice@example.com") || strings.Contains(body, "确认人") {
+		t.Errorf("issue body leaks email or shows a confirmer for auto-forward:\n%s", body)
 	}
-	if req["title"] != "[Bug]: 补充：只在 Safari 出现" || len(req["labels"].([]any)) != 2 || req["assignees"].([]any)[0] != "dev-agent" {
+	if req["title"] != "补充：只在 Safari 出现" || len(req["labels"].([]any)) != 2 || req["assignees"].([]any)[0] != "dev-agent" {
 		t.Errorf("create request = %+v", req)
 	}
 	// 事件：ticket.created，submitted → open
@@ -276,7 +279,7 @@ func TestCreateTicketAutoForwardCreatesIssue(t *testing.T) {
 		t.Errorf("done tasks = %d %v", tasks, err)
 	}
 	// 数据隔离：他人看不到
-	if _, err := l.GetTicket(ctx, lingo.User{ID: "u2", Role: lingo.RoleExternal}, tk.ID); !errors.Is(err, lingo.ErrNotFound) {
+	if _, err := l.GetTicket(ctx, lingo.User{ID: "u2", Name: "u2", Account: "u2", Role: lingo.RoleExternal}, tk.ID); !errors.Is(err, lingo.ErrNotFound) {
 		t.Errorf("other user: %v", err)
 	}
 }
@@ -371,7 +374,7 @@ func TestSetAutoForwardAndProjectSync(t *testing.T) {
 	g := &giteaServer{templates: "[]"}
 	l, db, _ := newTicketLingo(t, g, nil, nil)
 	ctx := context.Background()
-	admin := lingo.User{ID: "root", Role: lingo.RoleAdmin}
+	admin := lingo.User{ID: "root", Name: "root", Account: "root", Role: lingo.RoleAdmin}
 	if err := l.SetAutoForward(ctx, rita, "demo", lingo.TicketBug, true); !errors.Is(err, lingo.ErrForbidden) {
 		t.Errorf("reviewer: %v", err)
 	}

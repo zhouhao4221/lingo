@@ -250,3 +250,33 @@ func TestTicketAudienceAssistant(t *testing.T) {
 		t.Errorf("citations missing: mine=%v theirs=%v", sawMine, sawTheirs)
 	}
 }
+
+// TestAudienceHidesSubmitterAccount 同事可见的工单不返回业务账号与岗位（REQ-013 评审 B2c）；本人与后台可见。
+func TestAudienceHidesSubmitterAccount(t *testing.T) {
+	l, _, a := newAudienceLingo(t, nil)
+	ctx := context.Background()
+	owner := lingo.User{ID: "acct-owner", Name: "Owner", Account: "EMP001", Position: "出纳", Role: lingo.RoleExternal}
+	peer := lingo.User{ID: "acct-peer", Name: "Peer", Account: "EMP002", Role: lingo.RoleExternal}
+	tk, err := l.CreateTicket(ctx, owner, lingo.TicketInput{Project: "demo", Type: lingo.TicketBug, Content: "导出失败"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.set(peer.ID, owner.ID)
+	if got, err := l.GetTicket(ctx, peer, tk.ID); err != nil || got.Mine || got.UserAccount != "" || got.UserPosition != "" {
+		t.Errorf("peer view = %+v %v", got, err)
+	}
+	vs, err := l.ListVisibleTickets(ctx, peer, lingo.VisibleTicketFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vs {
+		if v.ID == tk.ID && (v.UserAccount != "" || v.UserPosition != "") {
+			t.Errorf("peer list = %+v", v)
+		}
+	}
+	for _, u := range []lingo.User{owner, rita} {
+		if got, err := l.GetTicket(ctx, u, tk.ID); err != nil || got.UserAccount != "EMP001" || got.UserPosition != "出纳" {
+			t.Errorf("%s view = %+v %v", u.ID, got, err)
+		}
+	}
+}

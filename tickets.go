@@ -432,46 +432,27 @@ func (l *Lingo) ListEvents(ctx context.Context, u User, afterID int64, limit int
 	return out, nil
 }
 
-// TicketTypes 返回项目（为空取默认项目）下可提交的工单类型与各自的表单字段，取自仓库 repo（为空取项目默认仓库）
-// 的 Issue 表单模板，供接入方弹窗渲染；读取模板失败时只返回类型、不带字段。
+// TicketTypes 返回项目（为空取默认项目）下可提交的工单类型与各自的表单，供接入方弹窗渲染。表单取自灵工内置的统一
+// 模板（需求：业务场景 / 期望结果 / 验收标准；问题：业务场景 / 实际表现 / 正常结果；咨询：业务场景 / 具体疑问 / 已知情况），
+// 与转出的 Gitea Issue 段落一一对应（待办 #1040），不再读取仓库 Issue 模板；repo 仍校验须属于该项目。
 func (l *Lingo) TicketTypes(ctx context.Context, u User, projectKey, repo string) ([]TicketTypeInfo, error) {
 	if projectKey == "" {
 		projectKey = l.cfg.Projects[0].Key
 	}
 	p := l.principal(u)
-	proj := l.project(projectKey)
-	if proj == nil || !p.Known() || !p.InProject(projectKey) {
+	if l.project(projectKey) == nil || !p.Known() || !p.InProject(projectKey) {
 		return nil, ErrNotFound
-	}
-	if repo == "" {
-		repo = proj.DefaultRepo
-		if repo == "" && len(proj.Repos) > 0 {
-			repo = proj.Repos[0].Owner + "/" + proj.Repos[0].Name
-		}
 	}
 	if repo != "" && !l.declared(projectKey, repo) {
 		return nil, fmt.Errorf("%w: repo %q is not in project %q", ErrInvalidInput, repo, projectKey)
 	}
-	var tmpls []*gitea.IssueTemplate
-	if owner, name, ok := strings.Cut(repo, "/"); ok && l.gitea.Configured() {
-		var err error
-		if tmpls, err = l.tmpls.Get(ctx, l.gitea, owner, name); err != nil {
-			l.log.Warn("lingo: list issue templates failed", "repo", repo, "err", err)
-		}
-	}
-	cfg := l.repoConfig(repo)
 	var out []TicketTypeInfo
-	for _, typ := range []TicketType{TicketConsult, TicketBug, TicketFeature} {
-		info := TicketTypeInfo{Type: typ}
-		if t := gitea.MatchTemplate(tmpls, cfg.Templates[string(typ)], string(typ), l.labelPrefix()); t != nil && t.IsForm() {
-			info.Template = t.Name
-			for _, f := range t.Fields {
-				if !f.IsInput() || f.ID == "" {
-					continue
-				}
-				info.Fields = append(info.Fields, FormField{ID: f.ID, Kind: f.Type, Label: f.Label(), Description: f.Description(),
-					Placeholder: f.Placeholder(), Required: f.Required(), Options: f.Options(), Multiple: f.Multiple()})
-			}
+	for _, typ := range ticket.FormTypes {
+		f := ticket.FormFor(typ)
+		info := TicketTypeInfo{Type: TicketType(typ), Template: f.Name}
+		for _, ff := range f.Fields {
+			info.Fields = append(info.Fields, FormField{ID: ff.ID, Kind: "textarea", Label: ff.Label, Description: ff.Description,
+				Placeholder: ff.Placeholder, Required: ff.Required})
 		}
 		out = append(out, info)
 	}
@@ -583,7 +564,7 @@ func (l *Lingo) repoConfig(repo string) worker.RepoConfig {
 	for _, p := range l.cfg.Projects {
 		for _, r := range p.Repos {
 			if strings.EqualFold(r.Owner+"/"+r.Name, repo) {
-				return worker.RepoConfig{Assignees: r.Assignees, Templates: r.Templates,
+				return worker.RepoConfig{Assignees: r.Assignees,
 					DeployWorkflow: r.Deploy.Workflow, DeployStatus: r.Deploy.StatusContext, DeployEnv: r.Deploy.Env}
 			}
 		}
@@ -598,7 +579,7 @@ func (l *Lingo) principal(u User) auth.Principal {
 	if len(ps) == 0 {
 		ps = l.projectKeys()
 	}
-	return auth.Principal{ID: u.ID, Name: u.Name, Email: u.Email, Role: string(u.Role), Projects: ps,
+	return auth.Principal{ID: u.ID, Name: u.Name, Email: u.Email, Account: u.Account, Position: u.Position, Role: string(u.Role), Projects: ps,
 		Perspective: string(u.Perspective)}
 }
 
@@ -613,12 +594,17 @@ func (l *Lingo) ticketResult(u User, t *ticket.Ticket, err error) (Ticket, error
 func (l *Lingo) publicTicketFor(u User, t *ticket.Ticket) Ticket {
 	out := l.publicTicket(t)
 	out.Mine = u.ID != "" && t.UserID == u.ID
+	if u.Role == RoleExternal && !out.Mine {
+		// 同事可见（TicketAudience）的工单不返回业务账号与岗位（REQ-013）：只有本人与后台、研发能看到
+		out.UserAccount, out.UserPosition = "", ""
+	}
 	return out
 }
 
 func (l *Lingo) publicTicket(t *ticket.Ticket) Ticket {
 	out := Ticket{ID: t.ID, ProjectKey: t.ProjectKey, Repo: t.Repo, Type: TicketType(t.Type), Title: t.Title, Body: t.Body,
-		Status: string(t.Status), UserID: t.UserID, UserName: t.UserName, FixedTag: t.FixedTag, DeployedAt: t.DeployedAt,
+		Status: string(t.Status), UserID: t.UserID, UserName: t.UserName,
+		UserAccount: t.UserAccount, UserPosition: t.UserPosition, FixedTag: t.FixedTag, DeployedAt: t.DeployedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, TriageSince: t.TriageSince}
 	if t.Repo != "" && t.IssueNumber != 0 {
 		out.IssueURL = l.issueURL(t.Repo, t.IssueNumber)

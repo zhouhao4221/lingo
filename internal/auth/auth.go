@@ -15,6 +15,8 @@ type Principal struct {
 	ID       string
 	Name     string
 	Email    string
+	Account  string // 业务系统账号（lingo.User.Account），转出时在 Issue 首段公开展示
+	Position string // 岗位（lingo.User.Position），转出时在 Issue 首段公开展示
 	Role     string
 	Projects []string // 可访问的项目 key；为空表示不限制
 	// Perspective 是需求视角（user / business / expert / leader，为空视为 user），只用于给需求补充归类，不参与权限判断。

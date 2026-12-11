@@ -1,0 +1,40 @@
+# 由灵工统一工单模板生成（github.com/zhouhao4221/lingo，internal/ticket/form.go），请勿手改；
+# 升级灵工后用 lingo.GiteaIssueForms() 或仓库 assets/gitea/ISSUE_TEMPLATE/ 中的同名文件更新。
+name: "问题"
+about: "反馈系统问题：业务场景、实际表现、正常结果"
+body:
+  - type: markdown
+    attributes:
+      value: "请用业务语言描述，不清楚的写“待确认”，不要编造；不要填写手机号、邮箱。"
+  - type: textarea
+    id: submitter
+    attributes:
+      label: "提出人"
+      description: "必须在冒号后填写姓名与业务账号（缺一不可，网页不会替你检查），岗位没有登记保留“未登记”；填原始提出人，不填机器人或代为提交的人；业务账号填工号或登录名，不要填手机号（打码的也不行）、邮箱"
+      value: "- 姓名：\n- 业务账号：\n- 岗位：未登记"
+    validations:
+      required: true
+  - type: textarea
+    id: scene
+    attributes:
+      label: "业务场景"
+      description: "在什么业务、什么环节、做什么事情时遇到"
+      placeholder: "例：月末对账时，在“应收台账”页面按客户导出明细"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "实际表现"
+      description: "实际看到了什么：报错原文、错误数据、操作步骤"
+      placeholder: "例：点击导出后提示“系统繁忙”，没有文件"
+    validations:
+      required: true
+  - type: textarea
+    id: normal
+    attributes:
+      label: "正常结果"
+      description: "正常情况下应该是什么样子"
+      placeholder: "例：下载包含本月全部明细的 Excel"
+    validations:
+      required: true

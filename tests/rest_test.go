@@ -64,7 +64,7 @@ func newRESTLingo(t *testing.T) (*lingo.Lingo, restClient) {
 			if r.Header.Get("X-User") == "" {
 				return lingo.User{}, errors.New("anonymous")
 			}
-			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
+			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
 		},
 	})
 	if err != nil {
@@ -85,7 +85,7 @@ func TestRESTTicketFlow(t *testing.T) {
 		t.Fatalf("ticket-types: %d %v", code, types)
 	}
 	bug := types[1].(map[string]any)
-	if bug["type"] != "bug" || bug["template"] != "Bug" || len(bug["fields"].([]any)) != 2 {
+	if bug["type"] != "bug" || bug["template"] != "问题" || len(bug["fields"].([]any)) != 3 {
 		t.Errorf("bug type = %v", bug)
 	}
 

@@ -52,9 +52,9 @@ func TestListTickets(t *testing.T) {
 	t8 := seedListRow(t, db, "legacy", "old", "u1", "bug", "旧项目的工单", "open")
 	a.set("u1", "u2")
 
-	demoRev := lingo.User{ID: "r9", Name: "Rev", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
-	otherAdmin := lingo.User{ID: "root", Name: "Root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
-	demoAgent := lingo.User{ID: "a1", Name: "dev-agent", Role: lingo.RoleAgent, Projects: []string{"demo"}}
+	demoRev := lingo.User{ID: "r9", Account: "r9", Name: "Rev", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
+	otherAdmin := lingo.User{ID: "root", Account: "root", Name: "Root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
+	demoAgent := lingo.User{ID: "a1", Account: "a1", Name: "dev-agent", Role: lingo.RoleAgent, Projects: []string{"demo"}}
 	for _, c := range []struct {
 		name string
 		u    lingo.User
@@ -184,7 +184,7 @@ func TestListTickets(t *testing.T) {
 		f    lingo.TicketListFilter
 		want error
 	}{
-		{"unknown role", lingo.User{ID: "x", Role: "guest"}, lingo.TicketListFilter{}, lingo.ErrForbidden},
+		{"unknown role", lingo.User{ID: "x", Name: "x", Account: "x", Role: "guest"}, lingo.TicketListFilter{}, lingo.ErrForbidden},
 		{"external without id", lingo.User{Role: lingo.RoleExternal}, lingo.TicketListFilter{IncludeShared: true}, lingo.ErrForbidden},
 		{"bad type", rita, lingo.TicketListFilter{Type: "x"}, lingo.ErrInvalidInput},
 		{"bad status", rita, lingo.TicketListFilter{Statuses: []string{"done"}}, lingo.ErrInvalidInput},

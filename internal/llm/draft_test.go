@@ -27,13 +27,14 @@ func TestDraftIssueValidates(t *testing.T) {
 	in := DraftInput{Type: "bug", Title: "登录不了", Body: "用 Safari 登录后白屏，先点登录再输密码", Template: tmpl,
 		Fields: map[string][]string{"what": {"白屏"}}}
 	var msgs []Message
-	out := "好的：\n```json\n" + `{"title":"Safari 登录后页面白屏","description":"- 登录后白屏","fields":{
-		"what":["模型改写的内容"],"steps":["1. 点登录","2. 输密码"],"browser":["Safari","Chrome"],"os":["Linux"],"unknown":["x"]}}` + "\n```"
+	out := "好的：\n```json\n" + `{"title":"Safari 登录后页面白屏","fields":{
+		"what":["模型改写的内容"],"steps":["1. 点登录","2. 输密码"],"browser":["Safari","Chrome"],"os":["Linux"],"unknown":["x"]},
+		"pending":["是哪个版本的 Safari？", "", 3, "  多余   空白  "]}` + "\n```"
 	d, _, err := drafter(out, nil, &msgs).DraftIssue(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Title != "Safari 登录后页面白屏" || d.Description != "- 登录后白屏" {
+	if d.Title != "Safari 登录后页面白屏" || len(d.Pending) != 2 || d.Pending[0] != "是哪个版本的 Safari？" || d.Pending[1] != "多余 空白" {
 		t.Errorf("draft = %+v", d)
 	}
 	// 已填的 what 不改；steps 合并为一段；browser 单选取第一个合法值；os 非法选项丢弃；未知字段丢弃
@@ -50,7 +51,7 @@ func TestDraftIssueValidates(t *testing.T) {
 
 func TestDraftIssueProseAroundJSON(t *testing.T) {
 	in := DraftInput{Title: "t", Template: []FieldSpec{{ID: "ver", Kind: "input"}}}
-	out := "结果 {ticket} 如下：\n" + `{"title":"版本 1.2 导出失败","description":"d","fields":{"ver":["1.2","1.3\n beta"]}}` + "\n谢谢 {end}"
+	out := "结果 {ticket} 如下：\n" + `{"title":"版本 1.2 导出失败","fields":{"ver":["1.2","1.3\n beta"]}}` + "\n谢谢 {end}"
 	d, _, err := drafter(out, nil, nil).DraftIssue(context.Background(), in)
 	if err != nil || d.Title != "版本 1.2 导出失败" || d.Fields["ver"][0] != "1.2; 1.3 beta" {
 		t.Errorf("draft = %+v %v", d, err)
@@ -65,11 +66,29 @@ func TestDraftIssueFailures(t *testing.T) {
 	if _, _, err := drafter("抱歉，我无法处理", nil, nil).DraftIssue(context.Background(), in); err == nil {
 		t.Error("non-JSON accepted")
 	}
-	d, _, err := drafter(`{"title":"","description":"整理后"}`, nil, nil).DraftIssue(context.Background(), in)
+	d, _, err := drafter(`{"title":"","fields":{"x":"整理后"}}`, nil, nil).DraftIssue(context.Background(), in)
 	if err != nil || d.Title != "原标题" {
 		t.Errorf("empty title: %+v %v", d, err)
 	}
 	if _, _, err := (*Drafter)(nil).DraftIssue(context.Background(), in); err == nil {
 		t.Error("nil drafter")
+	}
+}
+
+// TestDraftPromptRules 提示词要求不编造、没有依据的段落不输出、业务不明列入 pending（待办 #1040）。
+func TestDraftPromptRules(t *testing.T) {
+	for _, w := range []string{"绝不编造", "待确认", "pending", "不要输出任何个人信息"} {
+		if !strings.Contains(draftSystemPrompt, w) {
+			t.Errorf("system prompt missing %q", w)
+		}
+	}
+	var msgs []Message
+	in := DraftInput{Type: "feature", Body: "x", Template: []FieldSpec{{ID: "scene", Label: "业务场景", Kind: "textarea", Required: true}}}
+	if _, _, err := drafter(`{"title":"t","pending":["a","b","c","d","e","f"]}`, nil, &msgs).DraftIssue(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	d, _, _ := drafter(`{"title":"t","pending":["a","b","c","d","e","f"]}`, nil, nil).DraftIssue(context.Background(), in)
+	if len(d.Pending) != maxPending || !strings.Contains(msgs[1].Content, "业务场景") {
+		t.Errorf("pending = %v, prompt = %s", d.Pending, msgs[1].Content)
 	}
 }

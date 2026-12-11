@@ -75,9 +75,8 @@ type Options struct {
 	Usage UsageRecorder // 模型调用用量；为空时只写日志
 	// FetchAttachment 非空时读取附件内容上传为 Gitea 附件；为空时只把附件地址写进 Issue。
 	FetchAttachment func(ctx context.Context, a ticket.Attachment) (io.ReadCloser, error)
-	Repos           func(repo string) RepoConfig // 仓库建单配置；为空时不指派、不指定模板
+	Repos           func(repo string) RepoConfig // 仓库建单配置；为空时不指派
 	LabelPrefix     string                       // 默认 "lingo"
-	Templates       *gitea.TemplateCache         // 可与其他组件共用；为空时自建
 
 	// Releases 非空时处理 Release、tag、提交状态与 Actions 运行事件；Repos 提供各仓库的上线信号配置。
 	Releases Releases
@@ -125,11 +124,10 @@ const remindInterval = time.Minute
 
 // Worker 消费 Webhook 投递与通知 outbox；多实例运行安全（领取用 SKIP LOCKED + 租约）。
 type Worker struct {
-	o         Options
-	log       *slog.Logger
-	labels    labelCache
-	templates *gitea.TemplateCache
-	drafts    draftCache
+	o      Options
+	log    *slog.Logger
+	labels labelCache
+	drafts draftCache
 }
 
 // New 校验配置并创建 Worker。
@@ -179,11 +177,7 @@ func New(o Options) (*Worker, error) {
 	if o.Tasks != nil && (o.Issues == nil || o.Drafts == nil || o.Forwarding == nil) {
 		return nil, errors.New("worker: Issues, Drafts and Forwarding are required with Tasks")
 	}
-	tc := o.Templates
-	if tc == nil {
-		tc = &gitea.TemplateCache{}
-	}
-	return &Worker{o: o, log: o.Logger.With("component", "lingo.worker"), templates: tc}, nil
+	return &Worker{o: o, log: o.Logger.With("component", "lingo.worker")}, nil
 }
 
 // ready 报告 Gitea 是否已配置（未设置 Ready 时视为已配置）。

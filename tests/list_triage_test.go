@@ -129,9 +129,9 @@ func TestListTicketsTriageOrderAndSubmitter(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.set("u1", "u2")
-	demoRev := lingo.User{ID: "r9", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
-	otherAdmin := lingo.User{ID: "root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
-	demoAgent := lingo.User{ID: "a1", Role: lingo.RoleAgent, Projects: []string{"demo"}}
+	demoRev := lingo.User{ID: "r9", Name: "r9", Account: "r9", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
+	otherAdmin := lingo.User{ID: "root", Name: "root", Account: "root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
+	demoAgent := lingo.User{ID: "a1", Name: "a1", Account: "a1", Role: lingo.RoleAgent, Projects: []string{"demo"}}
 	demoOrder := []int64{p5, p2, p3, p7, p1, p9} // 同一 tie 时间按 ID 正序
 
 	// 1. 排序、并列键与游标：各页大小都拼回全集，无重无漏
