@@ -33,6 +33,7 @@ type FormField struct {
 type Form struct {
 	Type   string
 	Name   string // 模板名称，如“需求”
+	About  string // 一句话说明，用于 Gitea 表单模板的 about
 	Fields []FormField
 }
 
@@ -58,27 +59,47 @@ var sceneField = FormField{ID: FieldScene, Label: "业务场景", Required: true
 	Placeholder: "例：月末对账时，在“应收台账”页面按客户导出明细"}
 
 var forms = map[string]Form{
-	TypeFeature: {Type: TypeFeature, Name: "需求", Fields: []FormField{
+	TypeFeature: {Type: TypeFeature, Name: "需求", About: "提出新的业务需求：业务场景、期望结果、验收标准", Fields: []FormField{
 		sceneField,
 		{ID: FieldExpected, Label: "期望结果", Required: true, Description: "希望系统怎样支持，做完后业务上是什么样子",
 			Placeholder: "例：导出时可以按业务员筛选"},
 		{ID: FieldAcceptance, Label: "验收标准", Required: true, Description: "怎样算做好了，可逐条列出",
 			Placeholder: "例：选择业务员后，导出的明细只含该业务员的客户"},
 	}},
-	TypeBug: {Type: TypeBug, Name: "问题", Fields: []FormField{
+	TypeBug: {Type: TypeBug, Name: "问题", About: "反馈系统问题：业务场景、实际表现、正常结果", Fields: []FormField{
 		sceneField,
 		{ID: FieldActual, Label: "实际表现", Required: true, Description: "实际看到了什么：报错原文、错误数据、操作步骤",
 			Placeholder: "例：点击导出后提示“系统繁忙”，没有文件"},
 		{ID: FieldNormal, Label: "正常结果", Required: true, Description: "正常情况下应该是什么样子",
 			Placeholder: "例：下载包含本月全部明细的 Excel"},
 	}},
-	TypeConsult: {Type: TypeConsult, Name: "咨询", Fields: []FormField{
+	TypeConsult: {Type: TypeConsult, Name: "咨询", About: "咨询业务或系统用法：业务场景、具体疑问、已知情况", Fields: []FormField{
 		sceneField,
 		{ID: FieldQuestion, Label: "具体疑问", Required: true, Description: "想弄清楚的问题",
 			Placeholder: "例：已核销的单据为什么还出现在未结清列表里"},
 		{ID: FieldKnown, Label: "已知情况", Description: "选填：已经了解或尝试过的情况",
 			Placeholder: "例：刷新、重新登录后仍一样"},
 	}},
+}
+
+// FormTypes 是模板的固定顺序（咨询、问题、需求），弹窗类型列表与 Gitea 表单文件共用。
+var FormTypes = []string{TypeConsult, TypeBug, TypeFeature}
+
+// 首段（提出人）的标题与各行名称：Issue 正文（worker.IssueBody）与 Gitea 表单模板（GiteaIssueForm）共用。
+const (
+	SubmitterHeading       = "提出人"
+	SubmitterNameLabel     = "姓名"
+	SubmitterAccountLabel  = "业务账号"
+	SubmitterPositionLabel = "岗位"
+)
+
+// SubmitterLines 返回首段的三行（"- 姓名：张三" 等），值由调用方转义；position 为空时写“未登记”。
+func SubmitterLines(name, account, position string) []string {
+	if position == "" {
+		position = PositionUnregistered
+	}
+	return []string{"- " + SubmitterNameLabel + "：" + name, "- " + SubmitterAccountLabel + "：" + account,
+		"- " + SubmitterPositionLabel + "：" + position}
 }
 
 // FormFor 返回工单类型的模板；类型不合法时返回零值。返回值是副本，调用方可以修改。

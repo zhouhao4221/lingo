@@ -447,9 +447,9 @@ func (l *Lingo) TicketTypes(ctx context.Context, u User, projectKey, repo string
 		return nil, fmt.Errorf("%w: repo %q is not in project %q", ErrInvalidInput, repo, projectKey)
 	}
 	var out []TicketTypeInfo
-	for _, typ := range []TicketType{TicketConsult, TicketBug, TicketFeature} {
-		f := ticket.FormFor(string(typ))
-		info := TicketTypeInfo{Type: typ, Template: f.Name}
+	for _, typ := range ticket.FormTypes {
+		f := ticket.FormFor(typ)
+		info := TicketTypeInfo{Type: TicketType(typ), Template: f.Name}
 		for _, ff := range f.Fields {
 			info.Fields = append(info.Fields, FormField{ID: ff.ID, Kind: "textarea", Label: ff.Label, Description: ff.Description,
 				Placeholder: ff.Placeholder, Required: ff.Required})

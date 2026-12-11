@@ -688,6 +688,7 @@ flowchart LR
 **模板提单**：
 - REQ-013 起三类工单统一使用灵工内置模板（`internal/ticket/form.go`，一处维护），弹窗表单、模型整理与 Issue 正文共用，不再读取仓库 `.gitea/ISSUE_TEMPLATE/`；`Repo.Templates` 废弃
 - 段落：需求为业务场景 / 期望结果 / 验收标准；问题为业务场景 / 实际表现 / 正常结果；咨询为业务场景 / 具体疑问 / 已知情况（选填）
+- 供接入仓库网页手工提单的 Gitea 表单 YAML 由同一定义导出（`lingo.GiteaIssueForms()`、`assets/gitea/ISSUE_TEMPLATE/`，测试核对一致），不另维护规则
 - 需求类工单正文另含视角分层区块 `<!-- lingo:perspectives -->…<!-- /lingo:perspectives -->`，由 lingo 单向维护（见 3.2.2.1）
 - 正文顺序：`### 提出人`（姓名、业务账号、岗位）→ 按类型的段落（`### <label>\n\n<value>`，必填缺失写“待确认”，选填为空不显示）→ `### 待确认`（模型列出的业务不明之处）→ 补充评论 → 视角区块 → 折叠的技术上下文（项目、`reported_version`、环境）、确认人、提出人原话 → 隐藏标记 `<!-- lingo:ticket=<id> -->`；不写手机号、邮箱（样例：`internal/worker/testdata/issue_*.golden.md`）
 - `POST /issues`：标题 = 摘要（模型整理或提交人填写），`labels` 传标签 id，`assignees` 取 `Repo.Assignees`；附件建单后经 `POST /issues/{index}/assets` 上传并在正文引用

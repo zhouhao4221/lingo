@@ -1,0 +1,38 @@
+# 由灵工统一工单模板生成（github.com/zhouhao4221/lingo，internal/ticket/form.go），请勿手改；
+# 升级灵工后用 lingo.GiteaIssueForms() 或仓库 assets/gitea/ISSUE_TEMPLATE/ 中的同名文件更新。
+name: "咨询"
+about: "咨询业务或系统用法：业务场景、具体疑问、已知情况"
+body:
+  - type: markdown
+    attributes:
+      value: "请用业务语言描述，不清楚的写“待确认”，不要编造；不要填写手机号、邮箱。"
+  - type: textarea
+    id: submitter
+    attributes:
+      label: "提出人"
+      description: "姓名与业务账号缺一不可，岗位没有登记写“未登记”；填原始提出人，不填机器人或代为提交的人；不要填手机号、邮箱"
+      value: "- 姓名：\n- 业务账号：\n- 岗位：未登记"
+    validations:
+      required: true
+  - type: textarea
+    id: scene
+    attributes:
+      label: "业务场景"
+      description: "在什么业务、什么环节、做什么事情时遇到"
+      placeholder: "例：月末对账时，在“应收台账”页面按客户导出明细"
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: "具体疑问"
+      description: "想弄清楚的问题"
+      placeholder: "例：已核销的单据为什么还出现在未结清列表里"
+    validations:
+      required: true
+  - type: textarea
+    id: known
+    attributes:
+      label: "已知情况"
+      description: "选填：已经了解或尝试过的情况"
+      placeholder: "例：刷新、重新登录后仍一样"

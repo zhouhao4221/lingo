@@ -43,7 +43,6 @@
   `User.Account` / `User.Position`；迁移 0010；模型整理提示词；`Repo.Templates` 废弃；单测、集成测试、golden 样例与文档
 - **本期不做**：
   - 修改 HCS / GPCM（由其按第四节契约适配）
-  - 为 Gitea 网页提供同结构的 `.gitea/ISSUE_TEMPLATE` YAML（研发在网页手工建单不经灵工，不在本期范围）
   - 补录升级前工单的业务账号（升级前未转出的工单只能答复或驳回）
   - 改动已建 Issue 的正文（只影响新建 Issue）
 
@@ -76,6 +75,11 @@
 - [x] **模型整理**：提示词按统一模板把自然描述整理到段落，禁止编造，没有依据的段落不输出（Issue 中写“待确认”），业务不明列入 `pending`（最多 5 条）；
   只补提交人没填的段落；提出人原话不改；标题不再加仓库模板前缀
 - [x] **废弃**：`Repo.Templates` 被忽略（`SelfCheck` 配置了时报 warn），下个主版本删除
+- [x] **Gitea 表单 YAML**（增补）：`lingo.GiteaIssueForms()` 由同一处定义（`internal/ticket/form.go` + `giteaform.go`）导出三份表单，
+  仓库中的 `assets/gitea/ISSUE_TEMPLATE/lingo_{consult,bug,feature}.yaml` 即其输出（`TestGiteaIssueFormsMatchAssets` 逐字节核对，
+  `-update-forms` 重新生成）。首段“提出人”为预填多行文本（`- 姓名：` / `- 业务账号：` / `- 岗位：未登记`，与 Issue 首段同一格式），
+  其后段落、说明、占位与必填同 `TicketTypes`。与灵工转出的差异：Gitea 不能校验姓名与业务账号都已填写；选填段落未填时写 `_No response_`；
+  没有折叠段与工单标记（灵工不关联这类 Issue）；不带标签（类型标签前缀可配置，由仓库自行添加）
 
 ---
 
@@ -103,12 +107,13 @@
    `scene`、`expected`、`acceptance`、`actual`、`normal`、`question`、`known`。
 3. **工单返回**：`Ticket` 新增 `user_account`、`user_position`（提交时快照）。后台转出返回 400 且错误含 `submitter identity incomplete` 时，
    提示“提出人姓名或业务账号缺失，不能转出”，改为答复或驳回。
-4. **仓库模板**：可删除 `Repo.Templates` 配置（已忽略）。
+4. **仓库模板**：可删除 `Repo.Templates` 配置（已忽略）。需要在 Gitea 网页手工提单时，把 `assets/gitea/ISSUE_TEMPLATE/` 下三份 YAML
+   （或 `lingo.GiteaIssueForms()` 的输出）放进业务仓库默认分支的 `.gitea/ISSUE_TEMPLATE/`；升级灵工后同样覆盖更新，不要手改。
 
 示例：Issue 正文样例见 `internal/worker/testdata/issue_{feature,bug,consult}.golden.md`；接入示例见 `examples/server/main.go` 的 `authenticate`。
 
 **验证方式**：
-- 单测：`go test ./...`（含 `TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
+- 单测：`go test ./...`（含 `TestGiteaIssueFormsMatchAssets`、`TestGiteaIssueFormsAlignWithTicketTypes`、`TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
 - 集成：`cd tests && LINGO_TEST_DATABASE_URL=postgres://... go test ./...`
 - 联调：以带 `Account` / `Position` 的用户提交一条需求并转出，核对 Issue 首段与 golden 样例结构一致；以缺 `Account` 的用户提交，确认进入待确认且转出返回 400
 

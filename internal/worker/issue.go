@@ -856,14 +856,9 @@ type IssueContent struct {
 func IssueBody(c IssueContent) string {
 	t := c.Ticket
 	var b strings.Builder
-	b.WriteString("### 提出人\n\n")
-	b.WriteString("- 姓名：" + escapeMarkdown(c.Submitter.Name) + "\n")
-	b.WriteString("- 业务账号：" + escapeMarkdown(c.Submitter.Account) + "\n")
-	position := c.Submitter.Position
-	if position == "" {
-		position = ticket.PositionUnregistered
-	}
-	b.WriteString("- 岗位：" + escapeMarkdown(position) + "\n\n")
+	b.WriteString("### " + ticket.SubmitterHeading + "\n\n")
+	b.WriteString(strings.Join(ticket.SubmitterLines(escapeMarkdown(c.Submitter.Name), escapeMarkdown(c.Submitter.Account),
+		escapeMarkdown(c.Submitter.Position)), "\n") + "\n\n")
 
 	fields := map[string]string{}
 	for k, vs := range t.Fields {
