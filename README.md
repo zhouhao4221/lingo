@@ -14,11 +14,11 @@ Lingo provides public APIs only (Go methods, a REST handler, an MCP server and a
 
 - **Feedback tickets** — consult / bug / feature with text, form fields, screenshots and attachments (lingo stores references only; files live in the host's own attachment system and are uploaded to Gitea via the optional `Config.FetchAttachment`, which receives the submitter's ID so the host can check ownership); APIs designed for a popup widget built by the host
 - **Triage** — staff forward to Gitea, answer, merge or reject; auto/manual switch per project and ticket type; overdue reminders
-- **Issue drafting** — an optional light model writes a clear title, fills the issue form fields from free text and tidies the description (validated against the template; the original text is kept)
-- **Gitea integration** — issues created from the repository's issue form templates, two-way comments, PR-merge detection, release linking (by commit containment) and deployment signals (Actions workflow, commit status or `MarkDeployed`)
+- **Issue drafting** — an optional light model writes a clear title and sorts the user's free text into the template sections without inventing facts (unknowns are marked 待确认 / to be confirmed; the original text is kept, folded)
+- **Gitea integration** — issues built from lingo's single built-in template per ticket type (feature / bug / consult), opening with the original submitter's name, business account and position, two-way comments, PR-merge detection, release linking (by commit containment) and deployment signals (Actions workflow, commit status or `MarkDeployed`)
 - **Reliable sync** — signed, de-duplicated webhooks processed asynchronously; periodic reconciliation recovers missed deliveries; startup self-check and optional webhook auto-registration
 - **Progress notifications** — events delivered to your `Notifier` (at-least-once, with event IDs) plus an event feed; merged tickets follow their target
-- **Data isolation** — everything is scoped by the caller's user ID, role and projects; the submitter's identity never goes to Gitea
+- **Data isolation** — everything is scoped by the caller's user ID, role and projects; only the submitter's name, business account and position go to Gitea (never phone numbers, emails or user IDs)
 - **Knowledge Q&A** — ask about ticket progress, fix versions and recent releases in plain language, with cited tickets and releases; commenting from the chat requires confirmation; conversations are private to their owner and answers can stream (see "Knowledge Q&A" below)
 - **Business data tools** — register read-only tools; the Q&A assistant and MCP query business data as the asker, with scope checks, masking and an audit trail (see "Business data tools")
 - **MCP server** — the same capabilities as MCP tools for AI clients and AI developer agents (agents can reply to the submitter)
@@ -260,7 +260,7 @@ Model and Gitea connection settings (addresses, tokens / API keys, webhook secre
 
 | Endpoint | Description |
 |---|---|
-| `GET /projects`, `GET /ticket-types` | Projects and repositories; ticket types with issue-template form fields |
+| `GET /projects`, `GET /ticket-types` | Projects and repositories; ticket types with the fields of lingo's built-in ticket templates |
 | `POST /tickets`, `GET /tickets/mine`, `GET /tickets/{id}`, `POST /tickets/{id}/comments` | Submit, list, view (with comments and attachments) and comment |
 | `GET /knowledge/search?q=&project=&limit=`; `GET` / `POST /knowledge`, `PUT` / `DELETE /knowledge/{id}`, `POST /knowledge/{id}/disable\|enable`, `POST /knowledge/disable-by-ticket`, `POST /knowledge/{id}/approve\|reject`, `GET /knowledge/unanswered` | Knowledge base: search (all roles); maintenance and review (reviewers / admins) |
 | `GET /data-requests?tool=&user_id=&status=&since=&until=&before=&limit=` | Business data tool call audit: your own, plus projects reviewers / admins are explicitly responsible for |

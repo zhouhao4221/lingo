@@ -101,7 +101,7 @@ func TestModelContentAudienceAndMerged(t *testing.T) {
 	mustExec(t, db, `INSERT INTO lingo_ticket_comments (ticket_id, author_name, source, body, public, gitea_comment_id, model_marked) VALUES
 		($1, 'dev', 'gitea', 'SYN-P-MARKED 对外回复', true, 401, true), ($1, 'dev', 'gitea', 'SYN-P-PLAIN 普通评论', true, 402, false)`, bobT.ID)
 	// 合并：dave（u4）的工单并入 erin（u5）的主工单
-	dave := lingo.User{ID: "u4", Name: "u4", Role: lingo.RoleExternal}
+	dave := lingo.User{ID: "u4", Account: "u4", Name: "u4", Role: lingo.RoleExternal}
 	target := seedIssueTicket(t, db, "demo", "api", "u5", "in_progress", 42)
 	merged := seedIssueTicket(t, db, "demo", "api", "u4", "pending_triage", 0)
 	mustExec(t, db, "UPDATE lingo_tickets SET status = 'merged', merged_into_ticket_id = $1 WHERE id = $2", target, merged)

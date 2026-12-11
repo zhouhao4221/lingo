@@ -17,27 +17,38 @@ const (
 	perspectivesEnd   = "<!-- /lingo:perspectives -->"
 )
 
-// perspectiveSection 按视角分组渲染需求视角区块（PRD 3.2.2.1）：每段注明补充人姓名与时间（姓名是"个人信息不外传"的
-// 例外，邮箱与用户 ID 不写），首段原始提交已在正文中，只写"原始提交见正文"；缺少必填视角时在末尾标注。非需求工单为空。
+// perspectiveSection 按视角分组渲染需求视角区块（PRD 3.2.2.1）：每段注明补充人姓名与时间（邮箱与用户 ID 不写）；
+// 缺少必填视角时在末尾标注。首段（原始提交）已是 Issue 正文与首段提出人，不再重复；没有实际补充内容的视角不显示
+// （待办 #1040）。既没有补充也不缺视角时为空（不写区块）。非需求工单为空。
 func perspectiveSection(set *ticket.PerspectiveSet) string {
 	if set == nil || set.Ticket == nil || set.Ticket.Type != ticket.TypeFeature {
 		return ""
 	}
+	var groups []ticket.PerspectiveGroup
+	for _, g := range set.Groups() {
+		var items []ticket.Perspective
+		for _, it := range g.Items {
+			if !it.Original && strings.TrimSpace(stripMarkers(it.Body)) != "" {
+				items = append(items, it)
+			}
+		}
+		if len(items) > 0 {
+			groups = append(groups, ticket.PerspectiveGroup{Perspective: g.Perspective, Items: items})
+		}
+	}
+	if len(groups) == 0 && len(set.Missing) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString(perspectivesStart + "\n### 需求视角补充\n\n")
-	for _, g := range set.Groups() {
+	for _, g := range groups {
 		b.WriteString("#### " + ticket.PerspectiveSection(g.Perspective) + "\n\n")
 		for _, it := range g.Items {
 			at := it.At.UTC().Format("2006-01-02 15:04 UTC")
 			if name := strings.TrimSpace(it.AuthorName); name != "" {
 				at = escapeMarkdown(name) + " · " + at
 			}
-			b.WriteString("**" + at + "**\n\n")
-			if it.Original {
-				b.WriteString("原始提交见正文\n\n")
-			} else {
-				b.WriteString(quoteContent(it.Body) + "\n\n")
-			}
+			b.WriteString("**" + at + "**\n\n" + quoteContent(it.Body) + "\n\n")
 		}
 	}
 	if len(set.Missing) > 0 {

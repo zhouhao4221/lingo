@@ -114,7 +114,6 @@ type Lingo struct {
 	knowledge *knowledge.Service
 	data      *connector.Service // 业务数据工具（REQ-008）
 	embedKick chan struct{}      // 知识条目新建 / 编辑后提醒生成向量
-	tmpls     *gitea.TemplateCache
 
 	projectsMu     sync.Mutex
 	projectsSynced bool // Config.Projects 已同步入库
@@ -147,7 +146,7 @@ func New(cfg Config) (*Lingo, error) {
 	default:
 		return nil, fmt.Errorf("lingo: Config.ModelContent %q is not supported", cfg.ModelContent)
 	}
-	l := &Lingo{cfg: cfg, log: cfg.Logger, tmpls: &gitea.TemplateCache{}}
+	l := &Lingo{cfg: cfg, log: cfg.Logger}
 	l.settingsChanged = make(chan struct{}, 1)
 	if l.log == nil {
 		l.log = slog.Default()
@@ -391,7 +390,6 @@ func (l *Lingo) newWorker() (*worker.Worker, error) {
 		Usage:       l.store,
 		Repos:       l.repoConfig,
 		LabelPrefix: l.labelPrefix(),
-		Templates:   l.tmpls,
 
 		Releases:        l.releases,
 		Git:             l.gitea,

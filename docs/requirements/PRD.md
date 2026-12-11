@@ -3,9 +3,9 @@
 | 字段 | 内容 |
 |-----|------|
 | 产品名称 | 灵工 Lingo（连接 Agent AI 智能开发团队与用户的知识问答 Agent） |
-| 文档版本 | v1.38 |
+| 文档版本 | v1.39 |
 | 创建日期 | 2026-11-13 |
-| 最后更新 | 2026-11-27 |
+| 最后更新 | 2026-12-11 |
 | 文档负责人 | haiqing |
 | 状态 | 草稿 |
 
@@ -28,6 +28,7 @@
 | v1.33 | 2026-11-25 | haiqing | REQ-008 业务数据 Tool（只读）：3.2.0.5 注册校验、三种入口、超时并发熔断、审计先行与可见范围；数据模型新增 lingo_data_requests（0007） |
 | v1.34 | 2026-11-26 | haiqing | REQ-009 知识问答图片提问（待评审）：提问可附带最多 4 张 PNG / JPEG / WebP（沿用 Attachment、不带 URL、允许只发图），经 FetchAttachment（Purpose=question）以提问人身份读取并校验后按 OpenAI 兼容多模态格式发给回答模型；模型连接声明图片能力，不支持时明确报错；迁移 0008 为问答消息加 attachments 列 |
 | v1.38 | 2026-11-27 | haiqing | 模型内容策略（REQ-012，待办 #793）：新增显式启用的 `Config.ModelContent = ModelContentMarked`，模型准入与用户可见（ReplyMode）分开：external 问答与自动抽取只用 ReplyMarked 范围内的评论（按同步时原始标记判定，未判定的不准入），问答检索、知识向量、历史与回答候选只用来源可信的内容；新增 `ReextractTicketKnowledge`（REST `POST /tickets/{id}/knowledge/reextract`，reviewer / admin，手动按新规则重新抽取来源未知的旧知识为新候选）与 `KnowledgeEntry.ModelInput`；迁移 0009 只加可空来源列并拆分抽取候选唯一索引，不回填；默认不启用，既有行为不变；回退到 v0.11.0 须先保证不扩大模型输入（见 v0.12.0 版本说明）；合并后随 v0.12.0 发布 |
+| v1.39 | 2026-12-11 | haiqing | 统一三类 Gitea 工单模板（REQ-013，待办 #1040）：弹窗表单（`TicketTypes`）、模型整理与 Issue 正文共用灵工内置的一处模板（需求：业务场景 / 期望结果 / 验收标准；问题：业务场景 / 实际表现 / 正常结果；咨询：业务场景 / 具体疑问 / 已知情况选填），不再读取仓库 Issue 模板（`Repo.Templates` 废弃）；Issue 首段公开原始提出人姓名、业务账号（新增 `User.Account`）、岗位（新增 `User.Position`，缺失写“未登记”），取自 `Authenticate`，不写手机号邮箱、不以机器人或确认人代替，姓名与业务账号缺一不可转出；必填段落缺失写“待确认”、空洞视角不显示，技术上下文、确认人与原话折叠；3.2.0.6 脱敏规则相应修改；迁移 0010（提出人快照列）；目标 v0.13.0 |
 | v1.37 | 2026-11-27 | haiqing | 反馈管理列表增补（REQ-010，待办 #789）：`ListTickets` / `GET /tickets` 新增 `Sort=triage_since`（只含当前待确认，按实际进入待确认的时间 `triage_since` 从早到晚、同一时间按 ID，`(triage_since, id)` 不透明游标 `next_cursor`）与 `SubmitterName` / `submitter`（提交人姓名快照子串匹配）；默认排序与可见范围不变，无迁移 |
 | v1.36 | 2026-11-27 | haiqing | 历史评论重新同步（REQ-011）：新增 `ResyncTicketComments`（REST `POST /tickets/{id}/comments/resync`，reviewer / admin，限 `User.Projects`），按当前 ReplyMode 重读工单主 Issue 的全部评论，与 Webhook / 对账同一套处理（机器人过滤、去重、编辑、已删除不恢复），默认不通知、幂等；用于切换 ReplyAll 后回补此前存为内部的评论；无迁移 |
 | v1.35 | 2026-11-27 | haiqing | 反馈管理列表（REQ-010）：新增 `ListTickets`（REST `GET /tickets`），按项目、仓库、类型、状态、关键词、时间筛选，游标分页并返回总数；可见范围复用知识问答检索（3.2.0.6），external 默认只含本人（`IncludeShared` 另含 `TicketAudience` 同事工单），agent 只含已转出，reviewer / admin 为 `User.Projects` 内全部；不新增权限规则，无迁移 |
@@ -178,7 +179,7 @@ journey
 | P0 | 工单提交 | 咨询、Bug、需求；文字 + 截图 / 附件，接口供接入方弹窗组件调用；转出时整理为结构化 Issue | AI 研发可直接处理 | 是 |
 | P0 | 后台确认转出 | 后台人员确认后转出到 Gitea，或直接答复、合并、驳回；按项目与类型设自动 / 手动开关 | 过滤无效反馈，Issue 质量可控 | 是 |
 | P0 | 数据隔离 | 工单、会话、附件按提交人 ID 归属，按角色与项目控制可见范围；个人信息不外传 Gitea（需求视角区块中的补充人与首段提交人姓名除外，见 3.2.2.1） | 用户之间、项目之间互不可见 | 是 |
-| P0 | Gitea 同步 | 按仓库 Issue 模板建 Issue + 作用域标签；评论双向往来；Webhook 回流评论、指派、标签、里程碑、PR 合并、关闭 / 重开；定时对账 | 研发留在 Gitea 工作 | 是 |
+| P0 | Gitea 同步 | 按灵工统一工单模板建 Issue + 作用域标签（REQ-013）；评论双向往来；Webhook 回流评论、指派、标签、里程碑、PR 合并、关闭 / 重开；定时对账 | 研发留在 Gitea 工作 | 是 |
 | P0 | 信息反馈（Notifier） | 工单 / 版本事件经 outbox 回调接入方 `Notifier`，失败重试 | 提交人及时获知进度，渠道由接入方决定 | 是 |
 | P1 | 需求评审 | 内部人员评审需求类工单并回复，结论回写 Gitea | 评审有入口、有记录 | 是 |
 | P2 | 需求多视角补充 | 使用者 / 业务方 / 专家 / 决策者分视角追加补充需求，Issue 按视角分层呈现并标注缺失视角 | 开发者看清各方意见、发现信息缺口 | 否 |
@@ -213,7 +214,7 @@ flowchart LR
 
 **业务规则**：
 - 回答需附知识来源（知识条目 / 历史工单），无可靠依据时不编造，直接说明并引导转工单
-- 转工单前由灵工追问关键信息（Bug：复现步骤、期望与实际结果、版本；需求：场景与期望），整理成 AI 研发 Agent 可执行的 Issue 模板
+- 转工单前由灵工按统一模板整理关键信息（需求：业务场景 / 期望结果 / 验收标准；问题：业务场景 / 实际表现 / 正常结果；咨询：业务场景 / 具体疑问 / 已知情况），整理成 AI 研发 Agent 可执行的 Issue（REQ-013）
 - 转工单需用户确认，会话记录随工单附带
 - 模型服务由接入方经 `Config.Model`（`lingo.Model` 接口：Chat + Embed）提供；提示词是否可配置：待定
 
@@ -236,7 +237,7 @@ flowchart LR
 | 工具 | 说明 | 主要使用方 |
 |-----|-----|----------|
 | `list_projects` | 列出当前身份可对接的项目及其仓库 | 两侧 |
-| `list_ticket_types` | 可提交的工单类型与表单字段（取自仓库 Issue 模板） | 用户侧 AI 客户端 |
+| `list_ticket_types` | 可提交的工单类型与表单段落（灵工统一模板，REQ-013） | 用户侧 AI 客户端 |
 | `create_ticket` | 提交咨询 / Bug / 需求工单（指定 `project`，可选 `repo`） | 用户侧 AI 客户端 |
 | `get_ticket` | 查询工单状态、对调用者可见的评论与附件列表、Issue 与修复版本 | 两侧 |
 | `list_my_tickets` | 本人提交的工单 | 用户侧 AI 客户端 |
@@ -483,7 +484,7 @@ flowchart LR
 - **反馈管理列表（REQ-010）**：`ListTickets` / `GET /tickets` 的范围与上表及知识问答检索相同（同一套领域逻辑）：external 默认只含本人，显式 `IncludeShared` 才含 `TicketAudience` 同事工单；agent 只含已转出；reviewer / admin 为 `User.Projects` 内全部；范围外项目返回空列表
 - **越权返回 404**：访问不属于自己的工单、附件时返回“不存在”，不暴露其存在
 - **存储层强制带范围**：store 层查询函数必须接收访问范围（用户 ID / 项目集合），不提供不带范围的列表查询；测试覆盖越权场景
-- **对 Gitea 脱敏**：Issue 与评论中不写提交人姓名、邮箱、手机号与业务系统账号，只写工单号（`lingo:ticket=<id>`）；例外：需求视角区块在 Issue 中标注补充人 `User.Name` 与首段提交人姓名（不含邮箱与 `User.ID`，见 3.2.2.1）；研发需要联系提交人时通过灵工评论往来。附件转出前由后台人员勾选（3.2.1.2）
+- **对 Gitea 脱敏**（REQ-013 修订）：Issue 首段**公开**原始提出人的姓名（`User.Name`）、业务账号（`User.Account`）与岗位（`User.Position`，缺失写“未登记”），均为提交时取自接入方 `Authenticate` 的快照，不取请求正文、表单、提交环境或模型输出，不以机器人或确认转出的后台人员代替；姓名与业务账号缺一（或含手机号、邮箱）、或由 `agent` 角色提交的工单不能转出。Issue 与评论中仍不写手机号、邮箱与 `User.ID`，技术上下文中的手机号与邮箱被去掉；补充评论仍只署“提交人”；需求视角区块标注补充人 `User.Name`（见 3.2.2.1）。附件转出前由后台人员勾选（3.2.1.2）
 - **研发回复的可见性**：只有按 `ReplyMode` 判定为对外的评论（3.2.2）才出现在提交人的工单详情中
 - **知识库**：从工单抽取问答对时去除提交人身份信息与附件内容；业务数据工具的结果不入库（3.2.0.5）
 - **合并工单**：被合并工单的提交人只能看到目标工单的对外进展，看不到其他提交人的内容与附件
@@ -492,7 +493,7 @@ flowchart LR
 **验收标准**：
 - [ ] `external` 用户用他人的工单 ID、附件 ID 访问时返回 404
 - [ ] `agent` / `reviewer` 无法访问 `User.Projects` 之外项目的工单
-- [ ] 转出的 Issue 正文与评论中不包含提交人姓名、邮箱（视角补充区块中的补充人与首段提交人姓名除外）
+- [ ] 转出的 Issue 首段含提出人姓名、业务账号与岗位；正文与评论中不包含手机号、邮箱与 `User.ID`；缺姓名或业务账号的工单不能转出（REQ-013）
 - [ ] 知识库条目中不出现提交人身份信息
 
 #### 3.2.1 接入与配置
@@ -573,8 +574,8 @@ sequenceDiagram
 
 | 接口 | 说明 |
 |-----|-----|
-| `GET /ticket-types` | 可选类型与每类的表单字段（取自对应仓库的 Issue 模板必填字段，见 3.2.2），弹窗据此渲染表单 |
-| `POST /tickets` | 提交工单：`project`、`repo`（可选）、`type`、`title`（可选，缺省由模型生成）、`content`、`fields`（模板字段）、`attachments`（附件引用：`id`、`name`、`url`，可选 `content_type`、`size`）、`context`（页面 URL、页面标题、浏览器、`version`，由弹窗自动采集） |
+| `GET /ticket-types` | 可选类型与每类的表单段落（灵工统一模板，与 Issue 段落一一对应，见 3.2.2 与 REQ-013），弹窗据此渲染表单；`required` 段落提交时不强制，可只写 `content` |
+| `POST /tickets` | 提交工单：`project`、`repo`（可选）、`type`、`title`（可选，缺省由模型生成）、`content`（自然描述）、`fields`（模板段落：`scene`、`expected`、`acceptance`、`actual`、`normal`、`question`、`known`）、`attachments`（附件引用：`id`、`name`、`url`，可选 `content_type`、`size`）、`context`（页面 URL、页面标题、浏览器、`version`，由弹窗自动采集） |
 | `GET /tickets/mine` | 本人工单列表，按状态过滤、分页 |
 | `GET /tickets` | 反馈管理列表（REQ-010）：按项目、仓库、类型、状态、关键词、提交人姓名、时间筛选，游标分页，返回 `{tickets, total, next_before}`；`sort=triage_since` 时只含待确认、按进入待确认的时间从早到晚，用 `cursor` / `next_cursor` 翻页；范围见 3.2.0.6 |
 | `GET /tickets/{id}` | 工单详情：状态时间线、对外回复、附件、修复版本、上线时间；不返回 Gitea 内部讨论 |
@@ -585,7 +586,7 @@ sequenceDiagram
 - 附件由接入方自己的附件系统保存，文件的类型、大小与下载权限由接入方控制；lingo 只记录引用（随工单 / 补充评论存为 jsonb），单工单含补充最多 10 个；`id` 必填且在整个工单内唯一（后台人员按 ID 勾选转出，勾选同样作用于转出前补充评论的附件），`url` 须为 http(s) 绝对地址
 - 转出：配置了 `Config.FetchAttachment` 时经它读取内容上传为 Issue / 评论附件（图片在 Issue 中直接显示，单个最多 100 MB）。附件 ID 由前端传入、lingo 不校验归属，`FetchAttachment` 收到提交人 ID，接入方必须校验附件属于该用户，否则返回 `ErrNotFound` / `ErrForbidden`；读取被拒、连续 3 次临时失败、或被 Gitea 拒收（超出 `/settings/attachment` 限制或实例关闭附件）时在 Issue 中写链接并注明，失败原因只对后台人员可见；未配置时只把附件地址写进 Issue。lingo 不会自己请求附件地址（避免以服务端身份访问用户填写的地址）
 - 截图由弹窗在浏览器侧完成（如截取当前页面或粘贴剪贴板图片），lingo 只接收图片文件
-- 弹窗提交与问答转出走同一套工单逻辑；直接提交时，问答 Agent 仍可按模板必填字段追问缺失信息（追问经 `GET /tickets/{id}` 返回的 `pending_questions` 呈现）
+- 弹窗提交与问答转出走同一套工单逻辑；用户可只写自然描述，转出时由模型按统一模板整理，没有依据的必填段落写“待确认”，业务不明之处列入“待确认”段落（REQ-013）
 
 **验收标准**：
 - [ ] 弹窗按 `GET /ticket-types` 渲染类型与字段，提交带截图的 Bug 后返回工单号
@@ -651,7 +652,7 @@ flowchart LR
 
 #### 3.2.2 工单提交与 Gitea 同步
 
-**功能描述**：用户经 Go 方法、REST 接口或 MCP 提交工单（或由问答 Agent 转出），灵工以机器人账号在项目内确定的仓库（规则见 3.2.0.3）按仓库的 Issue 表单模板创建 Issue，打上作用域标签并保存 `repo + issue number` 关联；之后用户与研发经 Issue 评论往来，Gitea 侧变更经 Webhook 回流并定时对账。接口与事件明细见 [Gitea 对接调研](../architecture/gitea-integration.md)。
+**功能描述**：用户经 Go 方法、REST 接口或 MCP 提交工单（或由问答 Agent 转出），灵工以机器人账号在项目内确定的仓库（规则见 3.2.0.3）按灵工统一工单模板（REQ-013）创建 Issue，打上作用域标签并保存 `repo + issue number` 关联；之后用户与研发经 Issue 评论往来，Gitea 侧变更经 Webhook 回流并定时对账。接口与事件明细见 [Gitea 对接调研](../architecture/gitea-integration.md)。
 
 **用户故事**：
 > 作为用户，我希望不用登录 Gitea 就能提交问题并看到处理进度。
@@ -680,16 +681,16 @@ flowchart LR
   3. 机器人对每个仓库有 write 权限（`GET /collaborators/{bot}/permission`）
   4. 标签齐全（缺的补上，含固定视角标签，以默认前缀为例 `lingo/视角/使用者`、`lingo/视角/业务方`、`lingo/视角/专家`、`lingo/视角/决策者`）
   5. Webhook 存在、已启用、事件订阅完整，测试投递成功；失败时提示检查 Gitea `[security] ALLOWED_HOST_LIST`
-  6. `Repo.Templates` 中的模板文件存在，`GET /issue_config/validate` 通过
+  6. 配置了已废弃的 `Repo.Templates` 时报 warn（REQ-013 起被忽略）
   7. 配置了 `Repo.Deploy.Workflow` 时，`GET /actions/workflows` 中能找到该工作流
 - 灵工对仓库设置只读；写操作仅限标签、Webhook 与 Issue 相关接口，不修改仓库属性、分支保护、协作者等，不需要管理员 token
 
 **模板提单**：
-- `GET /repos/{o}/{r}/issue_templates` 读取仓库 `.gitea/ISSUE_TEMPLATE/`（兼容 `.github/`）下的模板；工单类型到模板的映射见 `Repo.Templates`，未配置时按模板 `labels` 匹配类型标签，都没有时用内置结构（现象 / 复现步骤 / 期望 / 环境）
-- 表单模板（YAML）中必填的 `input` / `textarea` / `dropdown` / `checkboxes` 字段作为问答 Agent 的追问槽位，`dropdown` 选项作为候选；字段补齐后才建单
+- REQ-013 起三类工单统一使用灵工内置模板（`internal/ticket/form.go`，一处维护），弹窗表单、模型整理与 Issue 正文共用，不再读取仓库 `.gitea/ISSUE_TEMPLATE/`；`Repo.Templates` 废弃
+- 段落：需求为业务场景 / 期望结果 / 验收标准；问题为业务场景 / 实际表现 / 正常结果；咨询为业务场景 / 具体疑问 / 已知情况（选填）
 - 需求类工单正文另含视角分层区块 `<!-- lingo:perspectives -->…<!-- /lingo:perspectives -->`，由 lingo 单向维护（见 3.2.2.1）
-- 正文按 Gitea 表单渲染格式 `### <label>\n\n<value>` 拼接，末尾附项目、仓库、`reported_version`、环境，以及隐藏标记 `<!-- lingo:ticket=<id> -->`；不写入提交人邮箱等个人信息
-- `POST /issues`：标题 = 模板标题前缀 + 摘要，`labels` 传标签 id，`assignees` 取 `Repo.Assignees`；附件建单后经 `POST /issues/{index}/assets` 上传并在正文引用
+- 正文顺序：`### 提出人`（姓名、业务账号、岗位）→ 按类型的段落（`### <label>\n\n<value>`，必填缺失写“待确认”，选填为空不显示）→ `### 待确认`（模型列出的业务不明之处）→ 补充评论 → 视角区块 → 折叠的技术上下文（项目、`reported_version`、环境）、确认人、提出人原话 → 隐藏标记 `<!-- lingo:ticket=<id> -->`；不写手机号、邮箱（样例：`internal/worker/testdata/issue_*.golden.md`）
+- `POST /issues`：标题 = 摘要（模型整理或提交人填写），`labels` 传标签 id，`assignees` 取 `Repo.Assignees`；附件建单后经 `POST /issues/{index}/assets` 上传并在正文引用
 - 幂等：outbox 重试建单前按隐藏标记查重，避免重复 Issue
 
 **评论往来**：
@@ -741,7 +742,7 @@ flowchart LR
 **验收标准**：
 - [ ] 提交工单后在指定仓库生成带类型标签的 Issue
 - [ ] `Run` 启动后日志列出每个仓库的 7 项自检结果；版本过低、无权限、Webhook 不通等问题给出明确提示，且不阻断启动
-- [ ] Bug 工单按仓库表单模板的必填字段完成追问后建单，Issue 正文与网页按模板提交的格式一致
+- [ ] 三类工单的弹窗表单段落与 Issue 段落一致（REQ-013）；只写自然描述的工单转出后各必填段落有内容或标“待确认”
 - [ ] Gitea 中评论、指派、关闭/重开、改标签、PR 合并后，工单状态与事件记录同步更新
 - [ ] `marked` 模式下，研发的内部讨论不通知提交人，`/reply` 评论通知提交人；机器人自己的评论不触发通知
 - [ ] 签名错误的 Webhook 被拒绝；重复投递（含手动重投）的事件只处理一次
@@ -755,7 +756,7 @@ flowchart LR
 | Webhook 乱序到达 | 按 Issue `updated_at` 比较，旧于本地记录的事件只记 ticket_events 不改状态；有疑问时以 `GET /issues/{index}` 当前状态为准 |
 | Issue 正文中的视角区块被删除或手改 | 下次补充重写时按 lingo 数据渲染：标记缺失则插在工单标记 `lingo:ticket` 之前（工单标记须是正文最后一个），标记内手改内容被覆盖 |
 | outbox 重试时 Issue 其实已创建 | 按隐藏标记 `lingo:ticket=<id>` 查到后补记关联，不再新建 |
-| 仓库无模板 / 模板不合法 | 用内置结构建单；启动时 `GET /issue_config/validate` 报告问题 |
+| 提出人姓名或业务账号缺失 | 不能转出：自动转出改为待确认，后台转出返回 400；已入队的建单任务不建 Issue、工单转 abnormal（REQ-013） |
 
 #### 3.2.2.1 需求多视角补充（REQ-001）
 
@@ -778,7 +779,7 @@ flowchart LR
 - **只对需求类工单开放**：只有 `feature` 工单能补充；工单关闭后不能再补充。补充只能追加，不能修改或撤回；同一视角补充多次时按时间依次列出。单段内容不能为空，不超过 10000 字，本期不带附件
 - **提交即首段**：提交需求时，提交内容记为提交人视角的第一段补充
 - **谁能补充、谁能查看**：由 `Config.AuthorizePerspective(ctx, u, ticket, write)` 判断（Go 方法、REST、MCP 都经过它；lingo 先校验工单属于 `User.Projects` 且为需求类型）；未配置时按工单可见范围：external 只能是本人的需求，agent 只能是已转出的，reviewer / admin 为项目内全部。要让业务方、专家、决策者参与他人的需求，接入方在该回调中按自己的规则放行（3.2.0.6 的例外）。查询只返回视角补充（视角、姓名、时间、内容），不含工单其他评论、附件和提交人的 Email / ID
-- **Issue 分层区块**：lingo 只维护 Issue 正文中 `<!-- lingo:perspectives -->…<!-- /lingo:perspectives -->` 之间的区块，区块外的内容不改动。每段标注视角、补充人 `User.Name`（首段为提交人姓名；为空时不写）和时间；补充内容渲染为引用块并转义行首 `#`，补充人无法伪造其他视角的标题、署名或"缺少"标注。首段的原始提交已经按表单模板渲染在正文里，区块中只写"原始提交见正文"，不重复内容。区块被删掉后，下次重写时插在工单标记之前。reviewer 经 `forward_ticket` 修改标题、类型或备注转出时区块照常生成（Issue 正文始终由 lingo 生成）；用户内容中伪造的区块标记被清除
+- **Issue 分层区块**：lingo 只维护 Issue 正文中 `<!-- lingo:perspectives -->…<!-- /lingo:perspectives -->` 之间的区块，区块外的内容不改动。每段标注视角、补充人 `User.Name`（首段为提交人姓名；为空时不写）和时间；补充内容渲染为引用块并转义行首 `#`，补充人无法伪造其他视角的标题、署名或"缺少"标注。首段的原始提交已经是 Issue 正文与首段提出人，区块中不再重复，也不显示空洞的首段（REQ-013）；没有补充且不缺视角时不写区块。区块被删掉后，下次重写时插在工单标记之前。reviewer 经 `forward_ticket` 修改标题、类型或备注转出时区块照常生成（Issue 正文始终由 lingo 生成）；用户内容中伪造的区块标记被清除
 - **同步时机**：转出时把所有补充渲染进区块；转出后每次补充，经 outbox 重写区块、打视角标签，并在 Issue 下发一条评论提示（如"业务方 · 张三 补充了内容"）。多次补充同时发生时，以库中最新状态渲染
 - **单向同步**：视角补充以 lingo 数据库为准，只从 lingo 写到 Issue，lingo 不从 Issue 正文读回区块内容。收到 `issues` edited 事件时不做视角相关处理，避免 lingo 自己的改动形成回环。在 Gitea 里手改区块内容，下次重写时会被覆盖
 - **必填视角**：`Config` 配置默认必填视角，`Project` 可以覆盖；不配置就不检查。有缺失时，区块末尾写"缺少：xxx"，该标注随每次重写更新；转出时如果缺必填视角，发出 `ticket.perspective_missing`。本期不发"已补齐"事件
@@ -913,7 +914,7 @@ flowchart LR
 | 数据安全 | Gitea token 与 Webhook 密钥经 `Config.Gitea` 传入 | P0 |
 | 出站重定向 | 默认沿用 Go 标准库：最多跟随 10 次，跨主机时去掉 `Authorization`，但同主机、子域与 https→http 降级跳转仍携带令牌。`GiteaConfig.RejectRedirects` 为真时，所有发往 Gitea 的请求（自检、建单、评论、标签、附件、关闭 Issue、Webhook 注册与测试投递、对账、版本同步、机器人账号）收到任何 3xx（301/302/303/307/308 等）均不跟随：不向跳转目标发出请求（目标收不到令牌与请求体），返回不可重试的配置错误，outbox 任务直接失败、不退避重试；错误信息只含方法、路径、状态码与跳转类别（same-origin / subdomain / scheme-downgrade / cross-origin），不含跳转地址；不修改 `http.DefaultClient` 等全局状态 | P0 |
 | 集成安全 | Webhook 验签 + 按事件去重 | P0 |
-| 数据隔离 | 按 `user_id` 与 `User.Projects` 在领域层统一做访问控制，越权返回 404；store 查询强制带范围；个人信息不写入 Gitea（3.2.0.6） | P0 |
+| 数据隔离 | 按 `user_id` 与 `User.Projects` 在领域层统一做访问控制，越权返回 404；store 查询强制带范围；Issue 首段只公开提出人姓名、业务账号、岗位，不写手机号邮箱（3.2.0.6） | P0 |
 | 附件安全 | 文件与下载权限由接入方的附件系统负责；lingo 只存引用、校验地址格式、不主动请求用户填写的地址；转出 Gitea 前由后台人员勾选 | P0 |
 | 审计日志 | 工单事件全量记录于 lingo_ticket_events（含后台确认 `triage.*` 的备注与合并目标） | P1 |
 

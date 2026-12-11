@@ -1,0 +1,125 @@
+# REQ-013: 统一三类 Gitea 工单模板与公开原始提出人
+
+## 元信息
+
+| 属性 | 值 |
+|-----|-----|
+| 编号 | REQ-013 |
+| 类型 | 后端 |
+| 状态 | 测试中 |
+| 模块 | 工单 |
+| 优先级 | P1 |
+| 创建日期 | 2026-12-11 |
+| 负责人 | - |
+| branch | loomix/todo-1040 |
+| issue | 待办 #1040（统一三类 Gitea 工单模板，HCS / GPCM 据此适配） |
+| 基线 | v0.12.0 = fd6b2e4 |
+| 目标版本 | v0.13.0（未发布；本分支只提交，不合并、不部署） |
+| 完成日期 | - |
+
+## 生命周期
+
+- [x] 草稿（编写中）
+- [x] 待评审
+- [x] 评审通过（需求方经待办 #1040 交代下达；未走 AI 预审）
+- [x] 开发中
+- [x] 测试中（单测、集成测试与构建本地通过；HCS / GPCM 联调未进行）
+- [ ] 已完成
+
+---
+
+## 一、需求描述
+
+### 1.1 背景
+
+此前三类工单（咨询 / Bug / 需求）的弹窗表单与 Issue 正文取自各仓库自己的 Issue 模板（`Repo.Templates` 或模板标签匹配），没有模板时用
+“描述”结构。各仓库模板不一致，研发拿到的 Issue 结构各异；Issue 中也不写提出人（PRD 3.2.0.6 原规则），研发不知道该找谁确认业务。
+
+本需求由灵工维护**一处权威模板**，同时用于弹窗表单（`TicketTypes`）、模型整理与最终 Issue；Issue 首段公开原始提出人，便于研发直接与业务对接。
+
+### 1.2 范围与边界
+
+- **本期包含**：内置统一模板；Issue 首段公开提出人（姓名、业务账号、岗位）与可转出条件；按类型的业务段落、待确认、空洞视角隐藏、折叠段；
+  `User.Account` / `User.Position`；迁移 0010；模型整理提示词；`Repo.Templates` 废弃；单测、集成测试、golden 样例与文档
+- **本期不做**：
+  - 修改 HCS / GPCM（由其按第四节契约适配）
+  - 为 Gitea 网页提供同结构的 `.gitea/ISSUE_TEMPLATE` YAML（研发在网页手工建单不经灵工，不在本期范围）
+  - 补录升级前工单的业务账号（升级前未转出的工单只能答复或驳回）
+  - 改动已建 Issue 的正文（只影响新建 Issue）
+
+---
+
+## 二、功能清单
+
+- [x] **权威模板** `internal/ticket/form.go`（`ticket.FormFor`）：
+
+  | 类型 | 段落（字段 ID） |
+  |-----|-----|
+  | 需求 `feature` | 业务场景 `scene`、期望结果 `expected`、验收标准 `acceptance` |
+  | 问题 `bug` | 业务场景 `scene`、实际表现 `actual`、正常结果 `normal` |
+  | 咨询 `consult` | 业务场景 `scene`、具体疑问 `question`、已知情况 `known`（选填） |
+
+- [x] **表单**：`TicketTypes` / `GET /ticket-types` / MCP `list_ticket_types` 直接返回上表（`kind` 均为 `textarea`，`template` 为“需求 / 问题 / 咨询”），
+  不再读取仓库 Issue 模板；`required` 表示 Issue 中必有该段，提交时不强制
+- [x] **提出人**：`User.Account`（业务账号）、`User.Position`（岗位）由 `Authenticate` 提供，提交工单时与 `Name`、`Role` 一起快照（迁移 0010）
+- [x] **可转出条件**：姓名与业务账号缺一、任一含手机号或邮箱、或由 `agent`（机器人）角色提交的工单不能转出：
+  - 自动转出开启时改为待确认（审计 `ticket.created` 记 `submitter_incomplete`）
+  - `ForwardTicket` 返回 `ErrInvalidInput`（REST 400），错误说明缺什么；工单仍可答复、合并、驳回
+  - 已入队的建单任务（如升级前入队）在 worker 兜底：不建 Issue，工单转 `abnormal` 并记原因
+- [x] **Issue 结构**（`worker.IssueBody`）：
+  1. `### 提出人`：姓名、业务账号、岗位（缺失写“未登记”）；不写手机号、邮箱、用户 ID；不以机器人或确认人代替
+  2. 按类型的业务段落：必填段落没有内容写“待确认”，选填段落为空不显示；模型列出的待确认事项单列 `### 待确认`；
+     各段都没有内容（未配置模型或整理失败）时公开显示 `### 原始描述`；模板外的字段 ID（旧弹窗）原样附上
+  3. 建单前的补充评论；需求视角区块只含实际补充（首段“原始提交见正文”不再显示，没有补充也不缺视角时不写区块）
+  4. 折叠（`<details>`）：技术上下文（项目、版本、提交环境，去掉手机号与邮箱）、确认人（确认转出的后台人员与转出说明，自动转出无此段）、提出人原话
+  5. 附件段落与工单隐藏标记
+- [x] **模型整理**：提示词按统一模板把自然描述整理到段落，禁止编造，没有依据的段落不输出（Issue 中写“待确认”），业务不明列入 `pending`（最多 5 条）；
+  只补提交人没填的段落；提出人原话不改；标题不再加仓库模板前缀
+- [x] **废弃**：`Repo.Templates` 被忽略（`SelfCheck` 配置了时报 warn），下个主版本删除
+
+---
+
+## 三、转出路径与身份来源核对
+
+| 路径 | 入口 | 身份来源 | 处理 |
+|-----|-----|-----|-----|
+| 提交时自动转出 | `CreateTicket` ← REST `POST /tickets`、MCP `create_ticket`、Go | `Authenticate` 返回的 `lingo.User`（`principal` 转换），提交时快照 | 不完整则改为待确认，不入队 |
+| 后台确认转出 | `ForwardTicket` ← REST `POST /tickets/{id}/forward`、Go | 同上（工单快照）；确认人只进折叠段 | 不完整返回 `ErrInvalidInput` |
+| 建单失败后再次转出 | `ForwardTicket`（`abnormal` 且无 Issue） | 同上 | 同上 |
+| 建单任务执行 | worker `create_issue`（outbox，含重试、查重） | 读库中工单快照 | 不完整：不建单，`abnormal` |
+
+- 身份**只**取自接入方 `Authenticate` 的结果：请求正文（`TicketInput`、`fields`、`context`）、模型输出都不能提供或改写提出人
+- 问答 Agent 不直接建单（经 `create_ticket` 等同一入口）；合并、答复、驳回不建 Issue；补充评论、视角补充只改已有 Issue
+
+---
+
+## 四、对接契约（HCS / GPCM 适配依据）
+
+**版本**：`github.com/zhouhao4221/lingo` v0.13.0（发布前可用本分支提交联调）；**需先执行迁移 0010**（`lingo.Migrate`）。
+
+1. **Authenticate**：返回的 `lingo.User` 补充 `Account`（业务系统账号，如登录名 / 工号）与 `Position`（岗位），取自服务端用户档案；`Name` 必须是真实姓名。
+   不要填手机号、邮箱。机器人 / 服务账号映射为 `RoleAgent`，其提交的工单不会转出。
+2. **弹窗**：按 `GET /ticket-types` 渲染多行文本段落；允许用户只写 `content`（自然描述），不因 `required` 拦截提交。字段 ID：
+   `scene`、`expected`、`acceptance`、`actual`、`normal`、`question`、`known`。
+3. **工单返回**：`Ticket` 新增 `user_account`、`user_position`（提交时快照）。后台转出返回 400 且错误含 `submitter identity incomplete` 时，
+   提示“提出人姓名或业务账号缺失，不能转出”，改为答复或驳回。
+4. **仓库模板**：可删除 `Repo.Templates` 配置（已忽略）。
+
+示例：Issue 正文样例见 `internal/worker/testdata/issue_{feature,bug,consult}.golden.md`；接入示例见 `examples/server/main.go` 的 `authenticate`。
+
+**验证方式**：
+- 单测：`go test ./...`（含 `TestIssueBodyGolden`、`TestIssueBodyLayout`、`TestCreateAndForwardRequireSubmitter`、`TestIssueSubmitter`）
+- 集成：`cd tests && LINGO_TEST_DATABASE_URL=postgres://... go test ./...`
+- 联调：以带 `Account` / `Position` 的用户提交一条需求并转出，核对 Issue 首段与 golden 样例结构一致；以缺 `Account` 的用户提交，确认进入待确认且转出返回 400
+
+---
+
+## 五、数据变更
+
+迁移 `0010_ticket_submitter.sql`：`lingo_tickets` 新增 `user_account`、`user_position`、`user_role`（`text NOT NULL DEFAULT ''`），不回填。
+
+## 六、兼容性
+
+- 公开 API 只增不删：新增 `User.Account` / `Position`、`Ticket.UserAccount` / `UserPosition`；`Repo.Templates` 标为 Deprecated（保留字段，忽略）
+- **行为变化**：Issue 正文结构、标题不再带仓库模板前缀、`TicketTypes` 字段来源；未提供 `Account` 的接入方升级后工单不再自动转出、也不能手动转出
+- PRD 3.2.0.6“对 Gitea 脱敏”规则改为：Issue 首段公开提出人姓名、业务账号、岗位，仍不写手机号、邮箱与用户 ID

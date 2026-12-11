@@ -123,8 +123,8 @@ func TestListPerspectivesGroupsAndMissing(t *testing.T) {
 func TestForwardEmitsPerspectiveMissing(t *testing.T) {
 	ctx := context.Background()
 	m := newMem(
-		Ticket{ID: 1, ProjectKey: "demo", Type: TypeFeature, Status: StatusPendingTriage, UserID: "u1"},
-		Ticket{ID: 2, ProjectKey: "demo", Type: TypeConsult, Status: StatusPendingTriage, UserID: "u1"},
+		Ticket{ID: 1, ProjectKey: "demo", Type: TypeFeature, Status: StatusPendingTriage, UserID: "u1", UserName: "U1", UserAccount: "u1"},
+		Ticket{ID: 2, ProjectKey: "demo", Type: TypeConsult, Status: StatusPendingTriage, UserID: "u1", UserName: "U1", UserAccount: "u1"},
 	)
 	s := newPerspectiveService(t, m, map[string][]string{"demo": {PerspectiveLeader}})
 	if _, err := s.Forward(ctx, reviewer, 1, ForwardInput{}); err != nil {
@@ -155,7 +155,7 @@ func TestCreateValidatesPerspective(t *testing.T) {
 	if _, err := s.Create(ctx, auth.Principal{ID: "u1", Role: auth.RoleExternal, Perspective: "boss"}, NewTicket{Project: "demo", Type: TypeFeature, Body: "x"}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad perspective: %v", err)
 	}
-	tk, err := s.Create(ctx, auth.Principal{ID: "u1", Role: auth.RoleExternal, Perspective: PerspectiveBusiness}, NewTicket{Project: "demo", Type: TypeFeature, Body: "x"})
+	tk, err := s.Create(ctx, auth.Principal{ID: "u1", Name: "U1", Account: "u1", Role: auth.RoleExternal, Perspective: PerspectiveBusiness}, NewTicket{Project: "demo", Type: TypeFeature, Body: "x"})
 	if err != nil || tk.UserPerspective != PerspectiveBusiness {
 		t.Fatalf("create = %+v, %v", tk, err)
 	}
@@ -244,7 +244,7 @@ func TestAbnormalWithIssueEnqueues(t *testing.T) {
 }
 
 func TestForwardWithoutRequiredEmitsNoMissing(t *testing.T) {
-	m := newMem(Ticket{ID: 1, ProjectKey: "demo", Type: TypeFeature, Status: StatusPendingTriage, UserID: "u1"})
+	m := newMem(Ticket{ID: 1, ProjectKey: "demo", Type: TypeFeature, Status: StatusPendingTriage, UserID: "u1", UserName: "U1", UserAccount: "u1"})
 	s := newPerspectiveService(t, m, nil)
 	if _, err := s.Forward(context.Background(), reviewer, 1, ForwardInput{}); err != nil {
 		t.Fatal(err)

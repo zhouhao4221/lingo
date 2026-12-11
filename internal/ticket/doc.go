@@ -6,4 +6,7 @@
 //
 // 需求视角补充（perspective.go）：需求工单可由使用者 / 业务方 / 专家 / 决策者按调用者视角追加补充，只追加；
 // 首段由工单本身派生；转出后入队 sync_perspectives 同步到 Issue，转出时缺少必填视角发 ticket.perspective_missing。
+//
+// 工单模板（form.go，REQ-013）：三类工单在弹窗表单、模型整理与 Issue 正文中共用的唯一模板（FormFor），以及 Issue 首段
+// 公开的原始提出人（IssueSubmitter）：姓名与业务账号缺一或由机器人提交的工单不能转出。
 package ticket

@@ -76,14 +76,14 @@ func TestDataToolAcceptance(t *testing.T) {
 	}
 
 	// 验收 1：有 order:read 的用户问订单，得到基于订单数据的回答并看到所用工具
-	alice := lingo.User{ID: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
+	alice := lingo.User{ID: "alice", Name: "alice", Account: "alice", Role: lingo.RoleExternal, Scopes: []string{"order:read"}, Projects: []string{"crm"}}
 	msg := ask(alice, `{"intent":"data_query","tool":"get_order","tool_input":{"order_id":"1024"}}`, "订单 1024 在财务审批环节被退回。", "订单 1024 为什么审批失败")
 	if len(msg.Citations.Tools) != 1 || msg.Citations.Tools[0].Name != "get_order" || !strings.Contains(lastAnswerPrompt(), `\"id\":\"1024\"`) {
 		t.Errorf("验收 1：%+v", msg)
 	}
 
 	// 验收 2：没有对应权限的用户无法让灵工查到数据（模型看不到工具；即使模型给出工具也不调用）
-	nobody := lingo.User{ID: "dave", Role: lingo.RoleExternal, Projects: []string{"crm"}}
+	nobody := lingo.User{ID: "dave", Name: "dave", Account: "dave", Role: lingo.RoleExternal, Projects: []string{"crm"}}
 	before := len(m.intentCalls())
 	r := ask(nobody, `{"intent":"data_query","tool":"get_order","tool_input":{"order_id":"1024"}}`, "不应出现", "订单 1024 为什么审批失败")
 	if calls := m.intentCalls(); strings.Contains(calls[len(calls)-1][1], "get_order") || len(calls) != before+1 {
@@ -97,7 +97,7 @@ func TestDataToolAcceptance(t *testing.T) {
 	}
 
 	// 验收 3：请假余额只得到本人的；敏感字段不出现在回答输入与 MCP 结果中
-	emp1 := lingo.User{ID: "emp-001", Role: lingo.RoleExternal, Scopes: []string{"leave:read"}, Projects: []string{"hr"}}
+	emp1 := lingo.User{ID: "emp-001", Name: "emp-001", Account: "emp-001", Role: lingo.RoleExternal, Scopes: []string{"leave:read"}, Projects: []string{"hr"}}
 	msg = ask(emp1, `{"intent":"data_query","tool":"get_leave_balance","tool_input":{"employee":"emp-002"}}`, "你还有 5.5 天年假、1 天调休。", "我的请假余额还有几天")
 	p := lastAnswerPrompt()
 	if msg.Citations.Tools[0].Name != "get_leave_balance" || !strings.Contains(p, "5.5") || strings.Contains(p, "emp-002") ||
@@ -131,9 +131,9 @@ func TestDataToolAcceptance(t *testing.T) {
 		}
 		return out
 	}
-	hrReviewer := lingo.User{ID: "rev-hr", Role: lingo.RoleReviewer, Projects: []string{"hr"}}
-	crmReviewer := lingo.User{ID: "rev-crm", Role: lingo.RoleReviewer, Projects: []string{"crm"}}
-	openReviewer := lingo.User{ID: "rev-any", Role: lingo.RoleReviewer}
+	hrReviewer := lingo.User{ID: "rev-hr", Name: "rev-hr", Account: "rev-hr", Role: lingo.RoleReviewer, Projects: []string{"hr"}}
+	crmReviewer := lingo.User{ID: "rev-crm", Name: "rev-crm", Account: "rev-crm", Role: lingo.RoleReviewer, Projects: []string{"crm"}}
+	openReviewer := lingo.User{ID: "rev-any", Name: "rev-any", Account: "rev-any", Role: lingo.RoleReviewer}
 	if got := count(hrReviewer); got["emp-001/get_leave_balance/ok"] != 1 || got["emp-002/get_leave_balance/ok"] != 1 || got["alice/get_order/ok"] != 0 {
 		t.Errorf("验收 4：hr reviewer = %v", got)
 	}
@@ -160,7 +160,7 @@ func TestDataToolAcceptance(t *testing.T) {
 	}
 
 	// 验收 6：声明的归属项目用户无权访问时拿不到数据，也看不出项目是否存在
-	crmOnly := lingo.User{ID: "erin", Role: lingo.RoleExternal, Scopes: []string{"leave:read"}, Projects: []string{"crm"}}
+	crmOnly := lingo.User{ID: "erin", Name: "erin", Account: "erin", Role: lingo.RoleExternal, Scopes: []string{"leave:read"}, Projects: []string{"crm"}}
 	_, errDenied := l.CallTool(ctx, crmOnly, "get_leave_balance", nil)
 	_, errMissing := l.CallTool(ctx, crmOnly, "get_nothing", nil)
 	if !errors.Is(errDenied, lingo.ErrNotFound) || errDenied.Error() != errMissing.Error() {

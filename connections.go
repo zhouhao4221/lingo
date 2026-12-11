@@ -91,7 +91,6 @@ func (l *Lingo) applySettings(st settings.Stored, force bool) bool {
 		next.giteaKey = key
 		if giteaChanged {
 			l.resetBot()
-			l.tmpls.Reset()
 			if l.worker != nil {
 				l.worker.ResetLabels()
 			}

@@ -61,8 +61,8 @@ const draftTemplate = `[{"name":"Bug","title":"[Bug]: ","labels":["type/bug"],"f
 
 func TestLightModelDraftsIssue(t *testing.T) {
 	g := &giteaServer{templates: draftTemplate}
-	m := &draftModel{out: `{"title":"Safari 下登录后页面白屏","description":"- 登录成功后页面空白\n- 刷新无效",
-		"fields":{"what":["登录后白屏"],"steps":["1. 打开登录页\n2. 输入账号密码登录"],"browser":["Safari"]}}`}
+	m := &draftModel{out: `{"title":"Safari 下登录后页面白屏","fields":{"scene":["在 Safari 中打开登录页，输入账号密码登录"],
+		"actual":["- 登录后页面空白\n- 刷新无效"],"what":["模板外的字段丢弃"]},"pending":["正常登录后应进入哪个页面？"]}`}
 	l, _ := newDraftLingo(t, g, m)
 	ctx := context.Background()
 	tk, err := l.CreateTicket(ctx, alice, lingo.TicketInput{Type: lingo.TicketBug,
@@ -76,11 +76,11 @@ func TestLightModelDraftsIssue(t *testing.T) {
 	req := g.created[0]
 	g.mu.Unlock()
 	body, _ := req["body"].(string)
-	if req["title"] != "[Bug]: Safari 下登录后页面白屏" {
+	if req["title"] != "Safari 下登录后页面白屏" {
 		t.Errorf("title = %v", req["title"])
 	}
-	for _, want := range []string{"### 发生了什么\n\n登录后白屏", "### 复现步骤\n\n1. 打开登录页", "### 浏览器\n\nSafari",
-		"### 补充说明\n\n- 登录成功后页面空白", "<summary>提交人原始描述</summary>", "急！！", "<!-- lingo:ticket="} {
+	for _, want := range []string{"### 提出人\n\n- 姓名：Alice", "### 业务场景\n\n在 Safari 中打开登录页", "### 实际表现\n\n- 登录后页面空白",
+		"### 正常结果\n\n待确认", "### 待确认\n\n- 正常登录后应进入哪个页面？", "<summary>提出人原话</summary>", "急！！", "<!-- lingo:ticket="} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q:\n%s", want, body)
 		}
@@ -88,7 +88,7 @@ func TestLightModelDraftsIssue(t *testing.T) {
 	m.mu.Lock()
 	prompt := m.prompt
 	m.mu.Unlock()
-	if strings.Contains(prompt, "Alice") || strings.Contains(prompt, "alice@example.com") || !strings.Contains(prompt, "browser") {
+	if strings.Contains(prompt, "Alice") || strings.Contains(prompt, "alice@example.com") || !strings.Contains(prompt, "scene") || strings.Contains(prompt, "browser") {
 		t.Errorf("prompt leaks identity or misses template:\n%s", prompt)
 	}
 	// 工单本身的标题与正文不变（提交人看到的是自己写的）
@@ -99,7 +99,7 @@ func TestLightModelDraftsIssue(t *testing.T) {
 	if _, err := l.LLMUsage(ctx, alice, time.Time{}, time.Time{}); !errors.Is(err, lingo.ErrForbidden) {
 		t.Errorf("external usage: %v", err)
 	}
-	stats, err := l.LLMUsage(ctx, lingo.User{ID: "root", Role: lingo.RoleAdmin}, time.Time{}, time.Time{})
+	stats, err := l.LLMUsage(ctx, lingo.User{ID: "root", Name: "root", Account: "root", Role: lingo.RoleAdmin}, time.Time{}, time.Time{})
 	if err != nil || len(stats) != 1 {
 		t.Fatalf("usage = %+v %v", stats, err)
 	}
@@ -120,7 +120,7 @@ func TestLightModelKeepsSubmitterTitle(t *testing.T) {
 	waitTicket(t, l, alice, tk.ID, "open")
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.created[0]["title"] != "[Bug]: Export CSV 500 on /reports" {
+	if g.created[0]["title"] != "Export CSV 500 on /reports" {
 		t.Errorf("title = %v", g.created[0]["title"])
 	}
 }
@@ -137,7 +137,7 @@ func TestLightModelFailureFallsBack(t *testing.T) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	body, _ := g.created[0]["body"].(string)
-	if g.created[0]["title"] != "[Bug]: 导出报错" || strings.Contains(body, "原始描述") || !strings.Contains(body, "导出报错") {
+	if g.created[0]["title"] != "导出报错" || strings.Contains(body, "提出人原话") || !strings.Contains(body, "### 原始描述\n\n导出报错") {
 		t.Errorf("fallback issue = %v\n%s", g.created[0]["title"], body)
 	}
 }

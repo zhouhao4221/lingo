@@ -8,7 +8,7 @@
 | 环节 | 主要接口 / 事件 | 说明 |
 |------|----------------|------|
 | 初始化 | `GET /repos/{o}/{r}`、`GET/POST /repos/{o}/{r}/labels`、`POST /repos/{o}/{r}/hooks`（或 `/orgs/{org}/hooks`） | 校验仓库、补齐标签、自动注册 Webhook |
-| 模板提单 | `GET /repos/{o}/{r}/issue_templates`、`GET /issue_config`、`POST /issues`、`POST /issues/{index}/assets` | 读取仓库自带的 Issue 表单模板，由 Agent 按字段收集信息后建 Issue |
+| 模板提单 | `GET /repos/{o}/{r}/issue_templates`、`GET /issue_config`、`POST /issues`、`POST /issues/{index}/assets` | REQ-013 起不再读取仓库模板（统一使用灵工内置模板）；只用 `POST /issues` 与附件上传建 Issue |
 | 往来交流 | `POST /issues/{index}/comments`、`issue_comment` 事件、`/reactions`、`/comments/{id}/assets` | 用户补充转为评论；研发回复经 Webhook 回传 |
 | 状态流转 | `issues` / `issue_assign` / `issue_label` / `issue_milestone` 事件、`GET /issues/{index}/timeline` | 指派、标签、里程碑、关闭 / 重开 |
 | 开发完成 | `pull_request` 事件、PR 正文 `Fixes #N` 关键词、`GET /commits/{sha}/pull`、timeline `pull_ref` | PR 合并自动关闭 Issue，定位修复 PR 与提交 |
@@ -229,5 +229,5 @@ Gitea **没有** GitHub 那样的 Deployments / Environments API，“发版”�
 3. 机器人对每个仓库有 write 权限；
 4. 标签齐全（缺的补上）；
 5. Webhook 存在、处于启用状态、事件订阅完整，测试投递成功（失败时提示检查 `ALLOWED_HOST_LIST`）；
-6. 配置了 `Repo.Templates` 的模板文件存在，`/issue_config/validate` 通过；
+6. 配置了已废弃的 `Repo.Templates` 时报 warn（REQ-013 起被忽略）；
 7. 配置了 `Repo.Deploy.Workflow` 时，`GET /actions/workflows` 中能找到该工作流。

@@ -38,7 +38,6 @@ type IssueWriter interface {
 	CreateIssue(ctx context.Context, owner, repo string, opt gitea.CreateIssueOption) (*gitea.Issue, error)
 	ListLabels(ctx context.Context, owner, repo string, o gitea.ListOptions) ([]*gitea.Label, *gitea.Response, error)
 	CreateLabel(ctx context.Context, owner, repo string, opt gitea.CreateLabelOption) (*gitea.Label, error)
-	ListIssueTemplates(ctx context.Context, owner, repo string) ([]*gitea.IssueTemplate, error)
 	GetIssue(ctx context.Context, owner, repo string, index int64) (*gitea.Issue, error)
 	EditIssue(ctx context.Context, owner, repo string, index int64, opt gitea.EditIssueOption) (*gitea.Issue, error)
 	CreateComment(ctx context.Context, owner, repo string, index int64, body string) (*gitea.Comment, error)
@@ -76,7 +75,6 @@ type Drafts interface {
 // RepoConfig 是仓库在 lingo.Repo 中的建单配置。
 type RepoConfig struct {
 	Assignees []string
-	Templates map[string]string // 工单类型 → 模板文件名
 
 	DeployWorkflow string // 部署工作流文件名，运行成功即上线
 	DeployStatus   string // 提交状态 context，state=success 即上线
@@ -275,6 +273,11 @@ func (w *Worker) createIssue(ctx context.Context, id int64, forwardedBy, note st
 	if t.Status != ticket.StatusSubmitted {
 		return nil // 已驳回且 Gitea 中没有为它建过 Issue
 	}
+	// Issue 首段公开原始提出人：转出入口已校验，这里兜底（如升级前已入队的工单），缺失时不建单、工单转为 abnormal
+	submitter, err := ticket.IssueSubmitter(t)
+	if err != nil {
+		return permanent(err)
+	}
 
 	var perspectives *ticket.PerspectiveSet
 	if t.Type == ticket.TypeFeature {
@@ -288,21 +291,15 @@ func (w *Worker) createIssue(ctx context.Context, id int64, forwardedBy, note st
 		return err
 	}
 	cfg := w.o.Repos(t.Repo)
-	tmpl, err := w.template(ctx, owner, name, t.Type, cfg)
-	if err != nil {
-		return err
-	}
 	comments, err := w.o.Forwarding.PendingComments(ctx, id)
 	if err != nil {
 		return err
 	}
 	// 后台人员确认过的标题、提交人自己写的标题都保留，只有灵工从正文生成的标题交给模型改写
-	draft, original := w.draftIssue(ctx, t, tmpl, forwardedBy != "" || !t.TitleAuto)
-	opt := gitea.CreateIssueOption{Title: draft.Title, Body: IssueBody(draft, tmpl, comments, forwardedBy, note, original,
-		perspectiveSection(perspectives)), Labels: labels, Assignees: cfg.Assignees}
-	if tmpl != nil && tmpl.Title != "" {
-		opt.Title = tmpl.Title + stripTitlePrefix(opt.Title, tmpl.Title)
-	}
+	draft, pending := w.draftIssue(ctx, t, forwardedBy != "" || !t.TitleAuto)
+	body := IssueBody(IssueContent{Ticket: draft, Submitter: submitter, Comments: comments, ForwardedBy: forwardedBy, Note: note,
+		Pending: pending, Perspectives: perspectiveSection(perspectives)})
+	opt := gitea.CreateIssueOption{Title: draft.Title, Body: body, Labels: labels, Assignees: cfg.Assignees}
 	opt.Title = textutil.Clip(opt.Title, maxIssueTitle)
 	is, err := w.o.Issues.CreateIssue(ctx, owner, name, opt)
 	var ae *gitea.APIError
@@ -311,7 +308,6 @@ func (w *Worker) createIssue(ctx context.Context, id int64, forwardedBy, note st
 		// 不让这类配置变化挡住建单
 		w.log.Warn("create issue rejected, retrying with fresh labels and no assignees", "repo", t.Repo, "err", err)
 		w.labels.forget(owner, name)
-		w.templates.Forget(owner, name)
 		if opt.Labels, err = w.labels.ensure(ctx, w.o.Issues, owner, name, wantLabels); err != nil {
 			return err
 		}
@@ -363,8 +359,8 @@ type draftCache struct {
 }
 
 type drafted struct {
-	t        *ticket.Ticket
-	original string
+	t       *ticket.Ticket
+	pending []string
 }
 
 func (c *draftCache) cache() *cache.Cache[string, drafted] {
@@ -384,19 +380,19 @@ func (c *draftCache) drop(id int64) {
 	c.cache().DeleteFunc(func(k string) bool { return strings.HasPrefix(k, prefix) })
 }
 
-// draftIssue 用轻量模型整理工单（标题、模板字段、描述），返回用于建单的副本与原始描述（只有描述被改写时非空）。
-// 未配置模型、剩余任务时间不足、退出中或整理失败时返回原工单与空串（按原内容建单，不影响建单）。
-// keepTitle 为真时不改标题。
-func (w *Worker) draftIssue(ctx context.Context, t *ticket.Ticket, tmpl *gitea.IssueTemplate, keepTitle bool) (*ticket.Ticket, string) {
+// draftIssue 用轻量模型按统一模板整理工单（标题、模板段落、待确认事项），返回用于建单的副本与待确认事项。
+// 只补提交人没填的段落，正文（提出人原话）不改；没有依据的内容不写，交由 Issue 标注“待确认”。
+// 未配置模型、剩余任务时间不足、退出中或整理失败时返回原工单（按原内容建单，不影响建单）。keepTitle 为真时不改标题。
+func (w *Worker) draftIssue(ctx context.Context, t *ticket.Ticket, keepTitle bool) (*ticket.Ticket, []string) {
 	drafter := w.o.Drafter
 	if w.o.DrafterFor != nil {
 		drafter = w.o.DrafterFor()
 	}
 	if drafter == nil {
-		return t, ""
+		return t, nil
 	}
 	if d, ok := w.drafts.get(t); ok {
-		return d.t, d.original
+		return d.t, d.pending
 	}
 	timeout := draftTimeout
 	if deadline, ok := ctx.Deadline(); ok {
@@ -404,17 +400,12 @@ func (w *Worker) draftIssue(ctx context.Context, t *ticket.Ticket, tmpl *gitea.I
 	}
 	parent, _ := ctx.Value(parentCtxKey{}).(context.Context)
 	if timeout < 5*time.Second || (parent != nil && parent.Err() != nil) {
-		return t, ""
+		return t, nil
 	}
 	in := llm.DraftInput{Type: t.Type, Title: t.Title, Body: t.Body, Fields: t.Fields, Context: t.Context, Version: t.Version}
-	if tmpl != nil && tmpl.IsForm() {
-		in.TitlePrefix = tmpl.Title
-		for _, f := range tmpl.Fields {
-			if f.IsInput() && f.ID != "" {
-				in.Template = append(in.Template, llm.FieldSpec{ID: f.ID, Label: f.Label(), Kind: f.Type, Description: f.Description(),
-					Required: f.Required(), Options: f.Options(), Multiple: f.Multiple()})
-			}
-		}
+	for _, f := range ticket.FormFor(t.Type).Fields {
+		in.Template = append(in.Template, llm.FieldSpec{ID: f.ID, Label: f.Label, Kind: "textarea", Description: f.Description,
+			Required: f.Required})
 	}
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -429,18 +420,15 @@ func (w *Worker) draftIssue(ctx context.Context, t *ticket.Ticket, tmpl *gitea.I
 	}
 	if err != nil {
 		w.log.Warn("issue drafting failed, using original content", "ticket", t.ID, "err", err)
-		return t, ""
+		return t, nil
 	}
-	out, original := *t, ""
+	out := *t
 	if !keepTitle {
 		out.Title = d.Title
 	}
-	if d.Description != "" && d.Description != t.Body {
-		out.Body, original = d.Description, t.Body
-	}
 	out.Fields = d.Fields
-	w.drafts.put(t, drafted{t: &out, original: original})
-	return &out, original
+	w.drafts.put(t, drafted{t: &out, pending: d.Pending})
+	return &out, d.Pending
 }
 
 // recordUsage 记录一次模型调用的用量（写库失败只记日志），并在日志中给出前缀缓存命中情况，便于观察提示词前缀是否稳定。
@@ -456,17 +444,6 @@ func (w *Worker) recordUsage(ctx context.Context, kind string, ticketID int64, u
 		Input: u.Input, Output: u.Output, Cached: u.Cached, OK: ok, Latency: latency}); err != nil {
 		w.log.Warn("record llm usage failed", "err", err)
 	}
-}
-
-// stripTitlePrefix 去掉模型可能自带的模板标题前缀（如 "[Bug]: "、"[Bug]"），避免拼成 "[Bug]: [Bug] …"。
-func stripTitlePrefix(title, prefix string) string {
-	core := strings.TrimRight(prefix, " :：")
-	for _, p := range []string{prefix, strings.TrimSpace(prefix), core} {
-		if p != "" && strings.HasPrefix(title, p) {
-			return strings.TrimLeft(strings.TrimPrefix(title, p), " :：")
-		}
-	}
-	return title
 }
 
 func commentIDs(cs []ticket.Comment) []int64 {
@@ -857,49 +834,65 @@ func issueLabels(prefix, typ string) []gitea.CreateLabelOption {
 	return []gitea.CreateLabelOption{gitea.LingoLabels(prefix)[0], gitea.TypeLabel(prefix, typ, "")}
 }
 
-// template 按 Repo.Templates 的文件名、再按模板标签匹配工单类型的 Issue 模板；没有时返回 nil（用内置结构）。
-func (w *Worker) template(ctx context.Context, owner, name, typ string, cfg RepoConfig) (*gitea.IssueTemplate, error) {
-	ts, err := w.templates.Get(ctx, w.o.Issues, owner, name)
-	if err != nil {
-		if gitea.IsRetryable(err) {
-			return nil, fmt.Errorf("list issue templates: %w", err)
-		}
-		w.log.Warn("list issue templates failed, using built-in body", "repo", owner+"/"+name, "err", err)
-		return nil, nil
-	}
-	t := gitea.MatchTemplate(ts, cfg.Templates[typ], typ, w.o.LabelPrefix)
-	if t == nil && cfg.Templates[typ] != "" {
-		w.log.Warn("configured issue template not found", "repo", owner+"/"+name, "template", cfg.Templates[typ])
-	}
-	return t, nil
+// IssueContent 是生成 Issue 正文的输入。
+type IssueContent struct {
+	Ticket       *ticket.Ticket   // 经模型整理的副本（Fields 已补全），Body 为提出人原话
+	Submitter    ticket.Submitter // 原始提出人（ticket.IssueSubmitter），首段公开展示
+	Comments     []ticket.Comment // 建单前的补充评论
+	ForwardedBy  string           // 确认转出的后台人员；自动转出为空
+	Note         string           // 后台人员转出时的补充说明
+	Pending      []string         // 模型列出的待确认事项（业务不明之处）
+	Perspectives string           // 需求视角区块（perspectiveSection）
 }
 
-// IssueBody 生成 Issue 正文：有表单模板且提交了字段时按 Gitea 表单格式渲染，否则用内置结构；
-// 末尾附项目、版本、提交环境、确认人与隐藏标记。不写入提交人姓名、邮箱等身份信息（PRD 3.2.0.6）；
-// 例外是需求视角区块 perspectives（见 perspectiveSection），写在元信息之前。
-// original 非空时（内容经模型整理过）在末尾附上提交人原始描述，整理有误时研发仍能看到原话。
-func IssueBody(t *ticket.Ticket, tmpl *gitea.IssueTemplate, comments []ticket.Comment, forwardedBy, note, original, perspectives string) string {
+// IssueBody 按统一模板（ticket.FormFor，待办 #1040）生成 Issue 正文：
+//
+//  1. 首段公开展示原始提出人姓名、业务账号、岗位（缺失写“未登记”），不写手机号、邮箱，不以机器人或确认人代替；
+//  2. 按类型的业务段落：必填段落没有内容时写“待确认”，选填段落为空不显示；模型列出的待确认事项单列一段；
+//     各段都为空（未整理）时公开显示原始描述；模板外的字段（旧弹窗、旧模板 ID）照原样附上，不丢内容；
+//  3. 建单前的补充评论、需求视角区块（只含实际补充，见 perspectiveSection）；
+//  4. 折叠：技术上下文（项目、版本、提交环境，去掉手机号与邮箱）、确认人与转出说明、提出人原话；
+//  5. 工单隐藏标记（须是正文最后一个标记）。
+func IssueBody(c IssueContent) string {
+	t := c.Ticket
 	var b strings.Builder
-	fields := map[string][]string{}
+	b.WriteString("### 提出人\n\n")
+	b.WriteString("- 姓名：" + escapeMarkdown(c.Submitter.Name) + "\n")
+	b.WriteString("- 业务账号：" + escapeMarkdown(c.Submitter.Account) + "\n")
+	position := c.Submitter.Position
+	if position == "" {
+		position = ticket.PositionUnregistered
+	}
+	b.WriteString("- 岗位：" + escapeMarkdown(position) + "\n\n")
+
+	fields := map[string]string{}
 	for k, vs := range t.Fields {
+		var parts []string
 		for _, v := range vs {
-			fields[k] = append(fields[k], stripMarkers(v))
+			if v = strings.TrimSpace(stripMarkers(v)); v != "" {
+				parts = append(parts, v)
+			}
+		}
+		if len(parts) > 0 {
+			fields[k] = strings.Join(parts, "\n")
 		}
 	}
-	body := stripMarkers(t.Body)
-	used := map[string]bool{}
-	if tmpl != nil && tmpl.IsForm() && len(fields) > 0 {
-		b.WriteString(gitea.RenderForm(tmpl, gitea.FormValues(fields)))
-		for _, f := range tmpl.Fields {
-			used[f.ID] = true
+	body := strings.TrimSpace(stripMarkers(t.Body))
+	used, filled := map[string]bool{}, false
+	for _, f := range ticket.FormFor(t.Type).Fields {
+		used[f.ID] = true
+		v := fields[f.ID]
+		switch {
+		case v != "":
+			filled = true
+		case f.Required:
+			v = ticket.PendingText
+		default:
+			continue // 选填段落为空：不显示
 		}
-		if body != "" {
-			b.WriteString("### 补充说明\n\n" + body + "\n\n")
-		}
-	} else {
-		b.WriteString("### 描述\n\n" + body + "\n\n")
+		b.WriteString("### " + f.Label + "\n\n" + v + "\n\n")
 	}
-	// 模板中没有的字段（内置结构，或模板改版后旧字段 ID）照原样附上，不丢用户填写的内容
+	// 模板外的字段（旧弹窗或旧仓库模板的字段 ID）照原样附上，不丢用户填写的内容
 	ids := make([]string, 0, len(fields))
 	for id := range fields {
 		if !used[id] {
@@ -908,21 +901,32 @@ func IssueBody(t *ticket.Ticket, tmpl *gitea.IssueTemplate, comments []ticket.Co
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		b.WriteString("### " + id + "\n\n" + strings.Join(fields[id], "\n") + "\n\n")
+		filled = true
+		b.WriteString("### " + escapeMarkdown(stripMarkers(id)) + "\n\n" + fields[id] + "\n\n")
 	}
-	for _, c := range comments {
-		b.WriteString("### " + commentHeading(&c) + "（" + c.At.UTC().Format("2006-01-02 15:04 UTC") + "）\n\n" + stripMarkers(c.Body) + "\n\n")
+	var pending []string
+	for _, p := range c.Pending {
+		if p = strings.Join(strings.Fields(stripMarkers(p)), " "); p != "" {
+			pending = append(pending, "- "+p)
+		}
 	}
-	if original = strings.TrimSpace(stripMarkers(original)); original != "" {
-		b.WriteString("<details><summary>提交人原始描述</summary>\n\n" + original + "\n\n</details>\n\n")
+	if len(pending) > 0 {
+		b.WriteString("### " + ticket.PendingText + "\n\n" + strings.Join(pending, "\n") + "\n\n")
 	}
-	if perspectives != "" {
-		b.WriteString(perspectives + "\n\n")
+	if !filled && body != "" {
+		// 段落都没有内容（未经整理或整理失败）：原始描述公开显示，研发仍能看到全部内容
+		b.WriteString("### 原始描述\n\n" + body + "\n\n")
 	}
-	b.WriteString("---\n\n")
-	b.WriteString("- 项目：" + t.ProjectKey + "\n")
-	if t.Version != "" {
-		b.WriteString("- 版本：" + t.Version + "\n")
+	for _, cm := range c.Comments {
+		b.WriteString("### " + commentHeading(&cm) + "（" + cm.At.UTC().Format("2006-01-02 15:04 UTC") + "）\n\n" + stripMarkers(cm.Body) + "\n\n")
+	}
+	if c.Perspectives != "" {
+		b.WriteString(c.Perspectives + "\n\n")
+	}
+
+	tech := []string{"- 项目：" + t.ProjectKey}
+	if v := ticket.StripContact(t.Version); v != "" {
+		tech = append(tech, "- 版本："+v)
 	}
 	keys := make([]string, 0, len(t.Context))
 	for k := range t.Context {
@@ -930,18 +934,32 @@ func IssueBody(t *ticket.Ticket, tmpl *gitea.IssueTemplate, comments []ticket.Co
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if v := strings.TrimSpace(stripMarkers(t.Context[k])); v != "" {
-			b.WriteString("- " + stripMarkers(k) + "：" + v + "\n")
+		if v := strings.TrimSpace(ticket.StripContact(stripMarkers(t.Context[k]))); v != "" {
+			tech = append(tech, "- "+stripMarkers(k)+"："+v)
 		}
 	}
-	if forwardedBy != "" {
-		b.WriteString("- 由 " + forwardedBy + " 确认转出\n")
+	writeDetails(&b, "技术上下文", strings.Join(tech, "\n"))
+	var confirm []string
+	if c.ForwardedBy != "" {
+		confirm = append(confirm, "- 由 "+escapeMarkdown(c.ForwardedBy)+" 确认转出")
 	}
-	if note = strings.TrimSpace(stripMarkers(note)); note != "" {
-		b.WriteString("\n> " + strings.ReplaceAll(note, "\n", "\n> ") + "\n")
+	if note := strings.TrimSpace(stripMarkers(c.Note)); note != "" {
+		confirm = append(confirm, "> "+strings.ReplaceAll(note, "\n", "\n> "))
 	}
-	b.WriteString("\n" + gitea.TicketMarker(t.ID) + "\n")
+	writeDetails(&b, "确认人", strings.Join(confirm, "\n\n"))
+	if filled {
+		writeDetails(&b, "提出人原话", body)
+	}
+	b.WriteString(gitea.TicketMarker(t.ID) + "\n")
 	return b.String()
+}
+
+// writeDetails 写一个折叠区块；内容为空时不写。
+func writeDetails(b *strings.Builder, summary, content string) {
+	if content = strings.TrimSpace(content); content == "" {
+		return
+	}
+	b.WriteString("<details><summary>" + summary + "</summary>\n\n" + content + "\n\n</details>\n\n")
 }
 
 // markerRe 匹配灵工的隐藏标记（lingo:ticket、lingo:public 等，含区块结束标记 /lingo:…）。

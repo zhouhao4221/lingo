@@ -139,7 +139,8 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 			return err
 		}
 		t = &Ticket{ProjectID: proj.ID, ProjectKey: proj.Key, Type: in.Type, Title: in.Title, Body: in.Body,
-			Fields: in.Fields, Context: in.Context, Version: in.Version, UserID: p.ID, UserName: p.Name, UserEmail: p.Email, UserPerspective: persp, TitleAuto: titleAuto, Attachments: atts}
+			Fields: in.Fields, Context: in.Context, Version: in.Version, UserID: p.ID, UserName: p.Name, UserEmail: p.Email, UserAccount: p.Account, UserPosition: p.Position, UserRole: p.Role,
+			UserPerspective: persp, TitleAuto: titleAuto, Attachments: atts}
 		if err := s.setRepo(ctx, tx, t, proj, in.Repo); err != nil {
 			return err
 		}
@@ -153,6 +154,10 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 		if on && t.RepoID == 0 {
 			on = false // 项目没有可用仓库：只能等后台人员确认并指定仓库
 		}
+		_, idErr := IssueSubmitter(t)
+		if on && idErr != nil {
+			on = false // 缺少可公开的原始提出人（姓名、业务账号）：不能转出，留在待确认由后台答复或驳回
+		}
 		if on {
 			t.Status = StatusSubmitted
 		} else {
@@ -163,7 +168,7 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 			return err
 		}
 		if err := tx.AddHistory(ctx, History{TicketID: t.ID, ActorID: p.ID, Source: in.Source, Kind: string(notify.TicketCreated),
-			Payload: map[string]any{"status": string(t.Status), "auto_forward": on}}); err != nil {
+			Payload: createPayload(t, on, idErr)}); err != nil {
 			return err
 		}
 		if err := tx.Emit(ctx, s.event(t, notify.TicketCreated, "", p.ID, "")); err != nil {
@@ -181,6 +186,15 @@ func (s *Service) Create(ctx context.Context, p auth.Principal, in NewTicket) (*
 		return nil, err
 	}
 	return t, nil
+}
+
+// createPayload 是提交审计的内容；提出人不完整时记下原因（不含身份本身）。
+func createPayload(t *Ticket, on bool, idErr error) map[string]any {
+	m := map[string]any{"status": string(t.Status), "auto_forward": on}
+	if idErr != nil {
+		m["submitter_incomplete"] = true
+	}
+	return m
 }
 
 // setRepo 按“指定仓库 → 项目默认仓库”确定工单仓库。
@@ -298,6 +312,10 @@ func (s *Service) Forward(ctx context.Context, p auth.Principal, id int64, in Fo
 		}
 		if t.RepoID == 0 {
 			return "", "", fmt.Errorf("%w: repo is required (project has no default repo)", ErrInvalid)
+		}
+		// Issue 首段公开原始提出人：缺姓名或业务账号、机器人提交时不能转出（不以确认人代替）
+		if _, err := IssueSubmitter(t); err != nil {
+			return "", "", err
 		}
 		t.Status = StatusSubmitted
 		name := p.Name

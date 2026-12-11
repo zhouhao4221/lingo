@@ -14,7 +14,7 @@ import (
 	"github.com/zhouhao4221/lingo"
 )
 
-var adam = lingo.User{ID: "a1", Name: "Adam", Role: lingo.RoleAdmin}
+var adam = lingo.User{ID: "a1", Account: "a1", Name: "Adam", Role: lingo.RoleAdmin}
 
 func waitIssueClose(t *testing.T, l *lingo.Lingo, id int64, state string) lingo.IssueClose {
 	t.Helper()

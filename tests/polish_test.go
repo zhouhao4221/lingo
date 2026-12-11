@@ -43,7 +43,7 @@ func TestMergedSubmitterFollowsTarget(t *testing.T) {
 	g := &giteaServer{templates: "[]"}
 	l, _, _ := newTicketLingo(t, g, nil, nil)
 	ctx := context.Background()
-	bob := lingo.User{ID: "u2", Name: "Bob", Role: lingo.RoleExternal}
+	bob := lingo.User{ID: "u2", Account: "u2", Name: "Bob", Role: lingo.RoleExternal}
 	target, _ := l.CreateTicket(ctx, alice, lingo.TicketInput{Type: lingo.TicketFeature, Content: "支持导出 Excel"})
 	dup, _ := l.CreateTicket(ctx, bob, lingo.TicketInput{Type: lingo.TicketFeature, Content: "能导出表格吗"})
 	if _, err := l.MergeTicket(ctx, rita, dup.ID, target.ID, "重复"); err != nil {

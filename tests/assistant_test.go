@@ -104,7 +104,7 @@ func headerUser(r *http.Request) (lingo.User, error) {
 	if r.Header.Get("X-User") == "" {
 		return lingo.User{}, errors.New("anonymous")
 	}
-	return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
+	return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
 }
 
 func newAssistantLingo(t *testing.T, m lingo.Model) (*lingo.Lingo, *sql.DB) {
@@ -168,9 +168,9 @@ func seedReleaseRow(t *testing.T, db *sql.DB, tag string, tickets ...int64) int6
 }
 
 var (
-	bob   = lingo.User{ID: "u2", Name: "Bob", Email: "bob@example.com", Role: lingo.RoleExternal}
-	agent = lingo.User{ID: "a1", Name: "dev-agent", Role: lingo.RoleAgent}
-	admin = lingo.User{ID: "root", Name: "Root", Role: lingo.RoleAdmin}
+	bob   = lingo.User{ID: "u2", Account: "u2", Name: "Bob", Email: "bob@example.com", Role: lingo.RoleExternal}
+	agent = lingo.User{ID: "a1", Account: "a1", Name: "dev-agent", Role: lingo.RoleAgent}
+	admin = lingo.User{ID: "root", Account: "root", Name: "Root", Role: lingo.RoleAdmin}
 )
 
 func ticketIDs(m lingo.ConversationMessage) []int64 {

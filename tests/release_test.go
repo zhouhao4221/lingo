@@ -81,7 +81,7 @@ func TestReleaseAndDeployFlow(t *testing.T) {
 	}
 	ctx := context.Background()
 	// 先同步项目，再造数据
-	if err := l.SetAutoForward(ctx, lingo.User{ID: "root", Role: lingo.RoleAdmin}, "demo", lingo.TicketBug, false); err != nil {
+	if err := l.SetAutoForward(ctx, lingo.User{ID: "root", Name: "root", Account: "root", Role: lingo.RoleAdmin}, "demo", lingo.TicketBug, false); err != nil {
 		t.Fatal(err)
 	}
 	byCommit, byRef, untouched := seedRelease(t, db)

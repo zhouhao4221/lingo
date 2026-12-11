@@ -30,9 +30,15 @@ const (
 
 // User 是接入方解析出的请求身份；lingo 不保存用户表，ID 为接入方自己的用户 ID。
 type User struct {
-	ID       string
-	Name     string
-	Email    string
+	ID    string
+	Name  string
+	Email string
+	// Account 是用户在业务系统中的账号（如登录名、工号），Position 是岗位：工单转出时与 Name 一起在 Gitea Issue 首段
+	// 公开展示为原始提出人（待办 #1040）。提交工单时快照，之后修改不影响已提交的工单。Name 与 Account 缺一（或含手机号、
+	// 邮箱）的工单不能转出（自动转出改为待确认，ForwardTicket 返回 ErrInvalidInput）；Position 为空时 Issue 写“未登记”。
+	// 只能由 Authenticate 从接入方自己的登录态解析，不要取自请求参数。不要填手机号、邮箱。
+	Account  string
+	Position string
 	Role     Role
 	Scopes   []string // 业务数据权限，与 Tool.Scope 比对
 	Projects []string // 可访问的项目 key；为空表示不限制
@@ -85,8 +91,8 @@ type Repo struct {
 	Kind  RepoKind
 	// Assignees 是新建 Issue 默认指派的 Gitea 账号（如研发 Agent）；为空不指派。
 	Assignees []string
-	// Templates 把工单类型（consult / bug / feature）映射到仓库 Issue 模板文件名，
-	// 如 {"bug": "bug_report.yaml"}；未配置的类型按模板标签匹配，仍无则用内置结构。
+	// Deprecated: 自 v0.13.0（待办 #1040）起三类工单统一使用灵工内置模板（见 TicketTypes），弹窗表单与 Issue 正文
+	// 不再读取仓库 Issue 模板，本字段被忽略（SelfCheck 配置了时给出 warn），下个主版本删除。
 	Templates map[string]string
 	// Deploy 声明如何识别该仓库的版本已上线；全为空时只能经 MarkDeployed 告知。
 	Deploy DeploySignal
@@ -287,22 +293,25 @@ type Event struct {
 
 // Ticket 是对接入方可见的工单视图（不含 Gitea 内部讨论）。
 type Ticket struct {
-	ID          int64      `json:"id"`
-	ProjectKey  string     `json:"project"`
-	Repo        string     `json:"repo,omitempty"` // "owner/name"，未选定仓库时为空
-	Type        TicketType `json:"type"`
-	Title       string     `json:"title"`
-	Body        string     `json:"body"`
-	Status      string     `json:"status"`
-	UserID      string     `json:"user_id"`
-	UserName    string     `json:"user_name,omitempty"`
-	IssueURL    string     `json:"issue_url,omitempty"`
-	FixedTag    string     `json:"fixed_tag,omitempty"` // 修复版本
-	DeployedAt  *time.Time `json:"deployed_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	TriageSince *time.Time `json:"triage_since,omitempty"` // 进入待确认的时间，非待确认为空
-	Mine        bool       `json:"mine"`                   // 是否调用者本人提交（同事的工单为 false，见 Config.TicketAudience）
+	ID         int64      `json:"id"`
+	ProjectKey string     `json:"project"`
+	Repo       string     `json:"repo,omitempty"` // "owner/name"，未选定仓库时为空
+	Type       TicketType `json:"type"`
+	Title      string     `json:"title"`
+	Body       string     `json:"body"`
+	Status     string     `json:"status"`
+	UserID     string     `json:"user_id"`
+	UserName   string     `json:"user_name,omitempty"`
+	// UserAccount / UserPosition 是提交时的业务账号与岗位快照（User.Account / Position），转出后在 Issue 首段公开展示。
+	UserAccount  string     `json:"user_account,omitempty"`
+	UserPosition string     `json:"user_position,omitempty"`
+	IssueURL     string     `json:"issue_url,omitempty"`
+	FixedTag     string     `json:"fixed_tag,omitempty"` // 修复版本
+	DeployedAt   *time.Time `json:"deployed_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	TriageSince  *time.Time `json:"triage_since,omitempty"` // 进入待确认的时间，非待确认为空
+	Mine         bool       `json:"mine"`                   // 是否调用者本人提交（同事的工单为 false，见 Config.TicketAudience）
 }
 
 // TicketAudience 是 Config.TicketAudience 的返回：external 用户额外可见哪些提交人的工单（REQ-004）。
@@ -503,23 +512,27 @@ type Deployment struct {
 	At     time.Time `json:"at"`
 }
 
-// TicketTypeInfo 是某类工单可填写的表单，取自仓库 Issue 表单模板；没有模板时 Fields 为空（只填正文）。
+// TicketTypeInfo 是某类工单可填写的表单，取自灵工内置的统一模板，与转出的 Gitea Issue 段落一一对应（待办 #1040）。
 type TicketTypeInfo struct {
 	Type     TicketType  `json:"type"`
 	Template string      `json:"template,omitempty"` // 模板名称
 	Fields   []FormField `json:"fields,omitempty"`
 }
 
-// FormField 是表单模板中的一个输入字段，提交时按 ID 放入 TicketInput.Fields。
+// FormField 是表单中的一个段落，提交时按 ID 放入 TicketInput.Fields；Issue 中以 Label 为段落标题输出。
+// 内置模板的字段 ID：scene（业务场景，三类共用）、expected / acceptance（需求的期望结果 / 验收标准）、
+// actual / normal（问题的实际表现 / 正常结果）、question / known（咨询的具体疑问 / 已知情况）。
 type FormField struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"` // input | textarea | dropdown | checkboxes
-	Label       string   `json:"label"`
-	Description string   `json:"description,omitempty"`
-	Placeholder string   `json:"placeholder,omitempty"`
-	Required    bool     `json:"required"`
-	Options     []string `json:"options,omitempty"`
-	Multiple    bool     `json:"multiple,omitempty"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"` // 内置模板均为 textarea（多行文本）；保留 input | dropdown | checkboxes 取值以兼容旧弹窗
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	// Required 表示 Issue 中必须有这一段。提交时不强制：用户可以只写 content 自然描述，由灵工整理到各段落；
+	// 整理后仍没有依据的必填段落在 Issue 中写“待确认”，不编造。弹窗不应因必填段落未填而拦住提交。
+	Required bool     `json:"required"`
+	Options  []string `json:"options,omitempty"`
+	Multiple bool     `json:"multiple,omitempty"`
 }
 
 // AutoForwardSetting 是项目 + 工单类型当前生效的自动转出开关。

@@ -244,8 +244,8 @@ func TestResyncTicketComments(t *testing.T) {
 	}
 
 	// 6. 授权：external / agent 403（先于查找），越项目与不存在 404，无关联 Issue / Issue 已删除 409
-	demoRev := lingo.User{ID: "r9", Name: "Rev", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
-	otherAdmin := lingo.User{ID: "root2", Name: "Root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
+	demoRev := lingo.User{ID: "r9", Account: "r9", Name: "Rev", Role: lingo.RoleReviewer, Projects: []string{"demo"}}
+	otherAdmin := lingo.User{ID: "root2", Account: "root2", Name: "Root", Role: lingo.RoleAdmin, Projects: []string{"other"}}
 	for _, c := range []struct {
 		name string
 		u    lingo.User
@@ -255,7 +255,7 @@ func TestResyncTicketComments(t *testing.T) {
 		{"submitter", alice, t1, lingo.ErrForbidden},
 		{"agent", agent, t1, lingo.ErrForbidden},
 		{"external probing missing", alice, 999999, lingo.ErrForbidden},
-		{"unknown role", lingo.User{ID: "x", Role: "guest"}, t1, lingo.ErrForbidden},
+		{"unknown role", lingo.User{ID: "x", Name: "x", Account: "x", Role: "guest"}, t1, lingo.ErrForbidden},
 		{"reviewer other project", demoRev, t3, lingo.ErrNotFound},
 		{"admin other project", otherAdmin, t1, lingo.ErrNotFound},
 		{"missing", rita, 999999, lingo.ErrNotFound},

@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	alice    = auth.Principal{ID: "u1", Name: "Alice", Role: auth.RoleExternal}
-	bob      = auth.Principal{ID: "u2", Role: auth.RoleExternal}
+	alice    = auth.Principal{ID: "u1", Name: "Alice", Account: "alice", Role: auth.RoleExternal}
+	bob      = auth.Principal{ID: "u2", Name: "Bob", Account: "bob", Role: auth.RoleExternal}
 	reviewer = auth.Principal{ID: "r1", Name: "Rita", Role: auth.RoleReviewer, Projects: []string{"demo"}}
 	outsider = auth.Principal{ID: "r2", Role: auth.RoleReviewer, Projects: []string{"other"}}
 	agent    = auth.Principal{ID: "a1", Role: auth.RoleAgent}

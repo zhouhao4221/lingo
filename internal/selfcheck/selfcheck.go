@@ -42,8 +42,6 @@ type Gitea interface {
 	CreateHook(ctx context.Context, owner, repo string, opt gitea.CreateHookOption) (*gitea.Hook, error)
 	EditHook(ctx context.Context, owner, repo string, id int64, opt gitea.EditHookOption) (*gitea.Hook, error)
 	TestHook(ctx context.Context, owner, repo string, id int64) error
-	ListIssueTemplates(ctx context.Context, owner, repo string) ([]*gitea.IssueTemplate, error)
-	ValidateIssueConfig(ctx context.Context, owner, repo string) (*gitea.IssueConfigValidation, error)
 	ListWorkflows(ctx context.Context, owner, repo string) ([]*gitea.Workflow, error)
 }
 
@@ -55,7 +53,7 @@ type Pings interface {
 // Repo 是一个对接仓库的检查配置。
 type Repo struct {
 	Name           string            // "owner/name"
-	Templates      map[string]string // 工单类型 → 模板文件名
+	Templates      map[string]string // 已废弃的 Repo.Templates：配置了时只提示被忽略
 	DeployWorkflow string
 }
 
@@ -314,38 +312,19 @@ func confirmPings(ctx context.Context, o Options, repos []string, since time.Tim
 	return out
 }
 
-func checkTemplates(ctx context.Context, o Options, r Repo, owner, name string, add func(repo, item string, l Level, format string, args ...any)) {
+// checkTemplates 提示 Repo.Templates 已废弃：自 v0.13.0 起弹窗表单与 Issue 正文统一使用灵工内置模板（待办 #1040），
+// 不再读取仓库 Issue 模板，配置了也被忽略。
+func checkTemplates(_ context.Context, _ Options, r Repo, _, _ string, add func(repo, item string, l Level, format string, args ...any)) {
 	if len(r.Templates) == 0 {
 		return
 	}
-	ts, err := o.Gitea.ListIssueTemplates(ctx, owner, name)
-	if err != nil {
-		add(r.Name, "templates", Warn, "cannot list issue templates: %v", err)
-		return
+	typs := make([]string, 0, len(r.Templates))
+	for typ := range r.Templates {
+		typs = append(typs, typ)
 	}
-	var missing, fallback []string
-	for typ, file := range r.Templates {
-		if t := gitea.MatchTemplate(ts, file, typ, o.LabelPrefix); t == nil {
-			missing = append(missing, typ+"="+file)
-		} else if t.FileName != file && !strings.HasSuffix(t.FileName, "/"+file) {
-			fallback = append(fallback, typ+"="+file+" (using "+t.FileName+")")
-		}
-	}
-	slices.Sort(missing)
-	slices.Sort(fallback)
-	if len(missing) > 0 {
-		add(r.Name, "templates", Error, "issue templates not found (built-in body will be used): %s", strings.Join(missing, ", "))
-		return
-	}
-	if len(fallback) > 0 {
-		add(r.Name, "templates", Warn, "configured template files not found, matched by type label: %s", strings.Join(fallback, ", "))
-		return
-	}
-	if v, err := o.Gitea.ValidateIssueConfig(ctx, owner, name); err == nil && !v.Valid {
-		add(r.Name, "templates", Warn, "issue config invalid: %s", v.Message)
-		return
-	}
-	add(r.Name, "templates", OK, "configured templates present")
+	slices.Sort(typs)
+	add(r.Name, "templates", Warn, "Repo.Templates is deprecated and ignored (%s): issues use lingo's built-in ticket templates",
+		strings.Join(typs, ", "))
 }
 
 var versionRe = regexp.MustCompile(`^v?(\d+)\.(\d+)`)

@@ -57,7 +57,7 @@ func TestMCPAgentRepliesToSubmitter(t *testing.T) {
 			if r.Header.Get("X-User") == "" {
 				return lingo.User{}, errors.New("anonymous")
 			}
-			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
+			return lingo.User{ID: r.Header.Get("X-User"), Name: r.Header.Get("X-User"), Account: r.Header.Get("X-User"), Role: lingo.Role(r.Header.Get("X-Role"))}, nil
 		},
 	})
 	if err != nil {
@@ -81,7 +81,7 @@ func TestMCPAgentRepliesToSubmitter(t *testing.T) {
 		t.Errorf("missing id = %v", out)
 	}
 	runLingo(t, l)
-	waitTicket(t, l, lingo.User{ID: "u1", Role: lingo.RoleExternal}, id, "open")
+	waitTicket(t, l, lingo.User{ID: "u1", Name: "u1", Account: "u1", Role: lingo.RoleExternal}, id, "open")
 
 	// 研发 Agent 查看并回复；他人看不到
 	if out, ok := c.call("u2", "external", "get_ticket", map[string]any{"id": id}); ok || out["error"] != "lingo: not found" {

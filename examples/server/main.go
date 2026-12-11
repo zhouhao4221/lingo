@@ -135,14 +135,19 @@ func lightModel() lingo.Model {
 }
 
 // authenticate 替换为业务项目自己的登录态解析（如校验会话 cookie 或令牌），并按服务端记录的用户身份映射固定角色
-// 与需求视角（user / business / expert / leader，与权限无关）。示例从请求头取用户 ID 与视角仅为演示，
+// 与需求视角（user / business / expert / leader，与权限无关）。示例从请求头取用户信息仅为演示，
 // 生产环境不能信任客户端自报的身份、角色或视角。
+//
+// Name、Account（业务系统账号，如登录名或工号）与 Position（岗位）会在转出的 Gitea Issue 首段公开展示为原始提出人：
+// 必须取自服务端的用户档案，缺 Name 或 Account 的工单不能转出（留在待确认），Position 缺失时 Issue 写“未登记”。
+// 不要把手机号、邮箱填进这三项。
 func authenticate(r *http.Request) (lingo.User, error) {
 	id := r.Header.Get("X-User-ID")
 	if id == "" {
 		return lingo.User{}, errors.New("unauthenticated")
 	}
-	return lingo.User{ID: id, Name: r.Header.Get("X-User-Name"), Role: lingo.RoleExternal,
+	return lingo.User{ID: id, Name: r.Header.Get("X-User-Name"), Account: r.Header.Get("X-User-Account"),
+		Position: r.Header.Get("X-User-Position"), Role: lingo.RoleExternal,
 		Perspective: lingo.Perspective(r.Header.Get("X-User-Perspective"))}, nil
 }
 
