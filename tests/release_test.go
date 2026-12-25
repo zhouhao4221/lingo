@@ -128,10 +128,18 @@ func TestReleaseAndDeployFlow(t *testing.T) {
 	// 上线：部署工作流成功（head_branch 为 tag）
 	send("w1", "workflow_run", `{"action":"completed","workflow_run":{"id":5,"run_attempt":1,"path":".gitea/workflows/deploy-prod.yml@refs/tags/v1.1.0",
 		"conclusion":"success","head_branch":"v1.1.0","head_sha":"tagsha110","html_url":"http://g/run/5","completed_at":"2026-11-20T01:00:00Z"},`+repo+`}`)
-	evs = rec.waitFor(t, 4)
+	// 项目有上线信号：发布时不请提交人确认，每张工单上线后紧跟一条待确认（待办 #1314）
+	evs = rec.waitFor(t, 6)
+	perTicket := map[int64][]lingo.EventKind{}
 	for _, e := range evs[2:] {
-		if e.Kind != lingo.EventTicketDeployed || e.Status != "deployed" || e.PrevStatus != "released" {
+		if e.Status != "deployed" || (e.Kind == lingo.EventTicketDeployed && e.PrevStatus != "released") {
 			t.Errorf("deploy event = %+v", e)
+		}
+		perTicket[e.TicketID] = append(perTicket[e.TicketID], e.Kind)
+	}
+	for _, id := range []int64{byCommit, byRef} {
+		if ks := perTicket[id]; len(ks) != 2 || ks[0] != lingo.EventTicketDeployed || ks[1] != lingo.EventTicketConfirmRequired {
+			t.Errorf("ticket %d deploy events = %v", id, ks)
 		}
 	}
 	var deployed int
@@ -144,7 +152,7 @@ func TestReleaseAndDeployFlow(t *testing.T) {
 		t.Errorf("MarkDeployed: %v", err)
 	}
 	waitProcessed(t, db, 4)
-	if got := rec.waitFor(t, 4); len(got) != 4 {
+	if got := rec.waitFor(t, 6); len(got) != 6 {
 		t.Errorf("duplicate deploy events: %d", len(got))
 	}
 	// 版本已上线后才关联上的工单（如 Release 更新时补上）：发布即上线
@@ -153,9 +161,9 @@ func TestReleaseAndDeployFlow(t *testing.T) {
 	}
 	send("r2", "release", `{"action":"updated","release":{"id":10,"tag_name":"v1.1.0","name":"1.1","body":"修复 #13","prerelease":false,
 		"published_at":"2026-11-20T00:00:00Z","html_url":"http://g/demo/api/releases/v1.1.0"},`+repo+`}`)
-	evs = rec.waitFor(t, 6)
-	if evs[4].Kind != lingo.EventTicketReleased || evs[5].Kind != lingo.EventTicketDeployed || evs[5].TicketID != untouched {
-		t.Errorf("late link events = %+v", evs[4:])
+	evs = rec.waitFor(t, 9)
+	if evs[6].Kind != lingo.EventTicketReleased || evs[7].Kind != lingo.EventTicketDeployed || evs[8].Kind != lingo.EventTicketConfirmRequired || evs[8].TicketID != untouched {
+		t.Errorf("late link events = %+v", evs[6:])
 	}
 
 	// 跨仓库修复：后端工单由前端仓库的 PR 修复，随前端版本发布
@@ -166,8 +174,8 @@ func TestReleaseAndDeployFlow(t *testing.T) {
 	}
 	send("r3", "release", `{"action":"published","release":{"id":20,"tag_name":"v2.0.0","name":"web 2","body":"","prerelease":false,
 		"published_at":"2026-11-20T03:00:00Z","html_url":"http://g/demo/web/releases/v2.0.0"},"repository":{"full_name":"demo/web"},"sender":{"login":"dev"}}`)
-	evs = rec.waitFor(t, 7)
-	if evs[6].TicketID != cross || evs[6].Kind != lingo.EventTicketReleased {
-		t.Errorf("cross-repo release event = %+v", evs[6])
+	evs = rec.waitFor(t, 10)
+	if evs[9].TicketID != cross || evs[9].Kind != lingo.EventTicketReleased {
+		t.Errorf("cross-repo release event = %+v", evs[9])
 	}
 }

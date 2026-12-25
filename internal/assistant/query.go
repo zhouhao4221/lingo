@@ -162,7 +162,7 @@ func plainRefs(s string) string { return issueRefRe.ReplaceAllString(s, "Issue $
 
 func (s *Service) factOf(p auth.Principal, t *ticket.Ticket, loc *time.Location, bodyRunes int) factTicket {
 	f := factTicket{Mine: p.ID != "" && t.UserID == p.ID, ID: t.ID, Project: t.ProjectKey, Repo: t.Repo, Type: typeName(t.Type), Title: plainRefs(oneLine(t.Title)),
-		Status: statusName(string(t.Status)), CreatedAt: fmtTime(t.CreatedAt, loc), UpdatedAt: fmtTime(t.UpdatedAt, loc),
+		Status: ticketStatus(t), CreatedAt: fmtTime(t.CreatedAt, loc), UpdatedAt: fmtTime(t.UpdatedAt, loc),
 		FixedVersion: t.FixedTag, Milestone: t.Milestone, Summary: plainRefs(textutil.ClipEllipsis(t.Body, bodyRunes))}
 	if !f.Mine && p.Role == auth.RoleExternal && p.Peer(t.UserID) {
 		f.Submitter = oneLine(t.UserName) // 只对同事的工单发送姓名，其他角色、其他工单不发送提交人身份
@@ -394,7 +394,7 @@ func (s *Service) listReleases(ctx context.Context, tc *turnCtx, in *Intent) (*r
 			if len(fr.Tickets) >= MaxTickets {
 				break
 			}
-			fr.Tickets = append(fr.Tickets, factRelTicket{ID: t.ID, Title: plainRefs(oneLine(t.Title)), Status: statusName(string(t.Status))})
+			fr.Tickets = append(fr.Tickets, factRelTicket{ID: t.ID, Title: plainRefs(oneLine(t.Title)), Status: ticketStatus(t)})
 			if !seen[t.ID] {
 				seen[t.ID] = true
 				cites.Tickets = append(cites.Tickets, s.ticketRef(t))

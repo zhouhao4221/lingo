@@ -46,7 +46,9 @@ type ServiceOptions struct {
 	// AuthorizePerspective 判断调用者能否补充（write）或查看需求工单 t 的视角补充（lingo.Config.AuthorizePerspective）；
 	// 返回 ErrNotFound / ErrForbidden 等拒绝。为空时按 Visible 的可见范围。
 	AuthorizePerspective func(ctx context.Context, p auth.Principal, t *Ticket, write bool) error
-	Now                  func() time.Time
+	// Confirm 是提交人确认的规则（待办 #1314）。
+	Confirm ConfirmPolicy
+	Now     func() time.Time
 	// SendWait 是转研发后驳回等待正在发送的补充评论结束的最长时间，默认 5 秒；负数表示不等待（直接返回 ErrConflict）。
 	SendWait time.Duration
 }

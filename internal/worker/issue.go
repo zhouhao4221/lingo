@@ -68,6 +68,8 @@ type Drafts interface {
 	// 工单已驳回时返回 false（评论留在灵工并记审计 comment.withheld）。
 	ClaimCommentSend(ctx context.Context, ticketID, commentID int64, hold time.Duration) (bool, error)
 	ReleaseCommentSend(ctx context.Context, ticketID, commentID int64) error
+	// IssueReopened 记录提交人退回后主 Issue 已重开（updatedAt 为重开后 Issue 的更新时间）。
+	IssueReopened(ctx context.Context, id int64, updatedAt time.Time) error
 	// Perspectives 返回工单的需求视角补充（含首段与缺失的必填视角）。
 	Perspectives(ctx context.Context, id int64) (*ticket.PerspectiveSet, error)
 }
@@ -196,6 +198,8 @@ func (w *Worker) runTask(ctx context.Context, t store.Task) error {
 			return permanent(fmt.Errorf("task payload: %w", err))
 		}
 		return w.closeIssue(ctx, t.TicketID, p)
+	case ticket.OpReopenIssue:
+		return w.reopenIssue(ctx, t.TicketID)
 	}
 	return permanent(fmt.Errorf("unknown task op %q", t.Op))
 }
@@ -756,6 +760,33 @@ func (w *Worker) closeIssue(ctx context.Context, ticketID int64, p closePayload)
 		return giteaErr("close issue", err)
 	}
 	return nil
+}
+
+// reopenIssue 在提交人反馈上线后仍有问题时重开主 Issue（原因另由补充评论任务发出）。工单不再等待重开时（期间已重新修复、
+// 被驳回，或 Webhook 已看到重开）不动 Gitea；Issue 已打开时只记录结果。
+func (w *Worker) reopenIssue(ctx context.Context, ticketID int64) error {
+	t, err := w.o.Drafts.Draft(ctx, ticketID)
+	if errors.Is(err, ticket.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !t.IssueReopening || t.Status == ticket.StatusRejected || t.IssueNumber == 0 {
+		return nil
+	}
+	owner, name, _ := strings.Cut(t.Repo, "/")
+	is, err := w.o.Issues.GetIssue(ctx, owner, name, t.IssueNumber)
+	if err != nil {
+		return giteaErr("get issue", err)
+	}
+	if is.State != gitea.StateOpen {
+		state := gitea.StateOpen
+		if is, err = w.o.Issues.EditIssue(ctx, owner, name, t.IssueNumber, gitea.EditIssueOption{State: &state}); err != nil {
+			return giteaErr("reopen issue", err)
+		}
+	}
+	return w.o.Drafts.IssueReopened(ctx, t.ID, is.UpdatedAt)
 }
 
 // issueNotFound 处理关闭时 Issue 返回 404：Gitea 对 Issue 已删除、机器人无权查看仓库、Issues 被禁用或单独拒权

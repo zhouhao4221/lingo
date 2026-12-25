@@ -89,6 +89,8 @@ type Options struct {
 	Reminder       Reminder
 	RemindEvery    time.Duration
 	RemindProjects []string // 只提醒这些项目（当前声明的项目）
+	// Confirmer 非空时每分钟处理待提交人确认的到期提醒与自动确认（范围同 RemindProjects）。
+	Confirmer Confirmer
 
 	Logger       *slog.Logger
 	PollInterval time.Duration // 队列为空时的轮询间隔，默认 1 秒
@@ -116,10 +118,15 @@ type Reminder interface {
 	RemindOverdue(ctx context.Context, projects []string, every time.Duration, limit int) (int, error)
 }
 
+// Confirmer 处理待提交人确认的到期提醒与自动确认，由 ticket.Service 实现。
+type Confirmer interface {
+	ProcessConfirmations(ctx context.Context, projects []string, limit int) (int, error)
+}
+
 // reconcileStartDelay 是 Run 启动后首次对账前的等待。
 const reconcileStartDelay = 30 * time.Second
 
-// remindInterval 是检查待确认超时的间隔。
+// remindInterval 是检查待确认超时（后台确认与提交人确认）的间隔。
 const remindInterval = time.Minute
 
 // Worker 消费 Webhook 投递与通知 outbox；多实例运行安全（领取用 SKIP LOCKED + 租约）。
@@ -237,30 +244,40 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}()
 	}
-	if w.o.Reminder != nil && w.o.RemindEvery > 0 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			t := time.NewTicker(remindInterval)
-			defer t.Stop()
-			limit := min(w.o.BatchSize, ticket.MaxLimit)
+	// periodic 每 remindInterval 执行一次 step，一次处理满 limit 条时立即继续
+	periodic := func(name string, step func(limit int) (int, error)) {
+		defer wg.Done()
+		t := time.NewTicker(remindInterval)
+		defer t.Stop()
+		limit := min(w.o.BatchSize, ticket.MaxLimit)
+		for {
 			for {
-				for w.o.RemindEvery > 0 {
-					n, err := w.o.Reminder.RemindOverdue(ctx, w.o.RemindProjects, w.o.RemindEvery, limit)
-					if err != nil && ctx.Err() == nil {
-						w.log.Error("worker loop failed", "loop", "remind", "err", err)
-					}
-					if err != nil || n < limit {
-						break
-					}
+				n, err := step(limit)
+				if err != nil && ctx.Err() == nil {
+					w.log.Error("worker loop failed", "loop", name, "err", err)
 				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
+				if err != nil || n < limit {
+					break
 				}
 			}
-		}()
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}
+	if w.o.Reminder != nil && w.o.RemindEvery > 0 {
+		wg.Add(1)
+		go periodic("remind", func(limit int) (int, error) {
+			return w.o.Reminder.RemindOverdue(ctx, w.o.RemindProjects, w.o.RemindEvery, limit)
+		})
+	}
+	if w.o.Confirmer != nil {
+		wg.Add(1)
+		go periodic("confirm", func(limit int) (int, error) {
+			return w.o.Confirmer.ProcessConfirmations(ctx, w.o.RemindProjects, limit)
+		})
 	}
 	wg.Wait()
 	return nil

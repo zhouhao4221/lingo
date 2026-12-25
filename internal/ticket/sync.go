@@ -50,6 +50,7 @@ type IssueUpdate struct {
 	// MarkerTicketID 是机器人创建的 Issue 正文中的工单标记；仅用于 opened 时补记关联，且须与工单所选仓库一致。
 	MarkerTicketID int64
 	Sender         string // 触发人 login
+	FromBot        bool   // 触发人是灵工机器人自己
 	DeliveryID     string
 	ReceivedAt     time.Time
 	Current        IssueState
@@ -237,7 +238,7 @@ func (s *Sync) applyIssue(ctx context.Context, tx Tx, t *Ticket, u IssueUpdate, 
 	prev, prevMilestone := t.Status, t.Milestone
 	if !stale {
 		closing := u.Change == IssueClosed || (u.Change == IssueSynced && cur.State == "closed")
-		if closing && cur.State != "open" && t.FixedPR == 0 && t.Status.active() {
+		if closing && cur.State != "open" && t.FixedPR == 0 && t.Status.active() && !t.IssueReopening {
 			if err := s.awaitFix(u, mergePending); err != nil {
 				return err
 			}
@@ -248,6 +249,24 @@ func (s *Sync) applyIssue(ctx context.Context, tx Tx, t *Ticket, u IssueUpdate, 
 			return err
 		}
 		s.transitIssue(t, u, removing)
+		if prev == StatusAbnormal && t.Status != StatusAbnormal {
+			// Issue 又能读到：进入 abnormal 之前已修复的恢复原状态与确认记录，不论 Issue 是否打开（人工补记不关闭 Issue，
+			// 也可能没有 PR）；只有研发重开 Issue 才说明修复被否定
+			from, err := tx.AbnormalFrom(ctx, t.ID)
+			if err != nil {
+				return err
+			}
+			switch {
+			case !from.fixed():
+			case u.Change == IssueReopened && !u.FromBot && cur.State == "open":
+				reopenTicket(t)
+			default:
+				t.Status = from
+			}
+		}
+		if t.Status != StatusAbnormal && !t.Status.confirmable() && t.ConfirmStatus != ConfirmReturned {
+			t.clearConfirm() // 不再是已上线：之后再次上线重新确认
+		}
 		if cur.UpdatedAt.After(t.GiteaUpdatedAt) {
 			t.GiteaUpdatedAt = cur.UpdatedAt
 		}
@@ -303,6 +322,9 @@ func (s *Sync) transitIssue(t *Ticket, u IssueUpdate, ignoreNeedInfo bool) {
 		// 本地驳回是终态：灵工关闭 Issue 回流的 closed、研发重开、删除或对账快照都不改变工单状态与排期，只留痕
 		return
 	}
+	if cur.State == "open" && u.Change != IssueDeleted {
+		t.IssueReopening = false // 退回后的重开已生效：之后的关闭照常处理
+	}
 	switch u.Change {
 	case IssueOpened:
 		if t.Status == StatusSubmitted {
@@ -313,6 +335,10 @@ func (s *Sync) transitIssue(t *Ticket, u IssueUpdate, ignoreNeedInfo bool) {
 			closeTicket(t)
 		}
 	case IssueReopened:
+		if u.FromBot && t.Status.fixed() {
+			// 灵工退回时自己重开 Issue 的回声，可能晚于之后的修复或后台补记（投递积压、重试）才处理：不撤销修复
+			break
+		}
 		if cur.State != "closed" && (t.Status == StatusClosed || t.Status.fixed()) {
 			reopenTicket(t)
 		}
@@ -346,7 +372,7 @@ func (s *Sync) transitIssue(t *Ticket, u IssueUpdate, ignoreNeedInfo bool) {
 	if t.Status == StatusAbnormal && cur.State != "" {
 		// 此前读取 Issue 返回 404（如令牌权限被临时收回），现在又能读到：按当前状态恢复
 		switch {
-		case cur.State == "open":
+		case cur.State == "open" || t.IssueReopening:
 			t.Status = StatusInProgress
 		case t.FixedPR != 0:
 			t.Status = StatusFixed
@@ -362,6 +388,8 @@ func (s *Sync) transitIssue(t *Ticket, u IssueUpdate, ignoreNeedInfo bool) {
 
 func closeTicket(t *Ticket) {
 	switch {
+	case t.IssueReopening:
+		// 提交人刚退回、Issue 重开尚未生效：关闭是旧状态
 	case t.Status.fixed():
 	case t.FixedPR != 0 && (t.Status.active() || t.Status == StatusClosed):
 		t.Status = StatusFixed
@@ -371,8 +399,11 @@ func closeTicket(t *Ticket) {
 }
 
 // reopenTicket 回到开发中；修复被否定，清掉修复记录，之后的合并重新记录。
+// 确认记录与历史豁免一并清除：重开后再次上线要重新确认。
 func reopenTicket(t *Ticket) {
 	t.Status, t.FixedPR, t.FixedCommit, t.FixedRepo, t.FixedReleaseID, t.DeployedAt = StatusInProgress, 0, "", "", 0, nil
+	t.clearConfirm()
+	t.ConfirmExempt = false
 }
 
 func assignTicket(t *Ticket, cur IssueState) {
@@ -505,6 +536,7 @@ func (s *Sync) applyPull(ctx context.Context, tx Tx, t *Ticket, u PullUpdate, r 
 	case PullMerged:
 		if r.Closes && (t.Status.active() || t.Status == StatusSubmitted || t.Status == StatusClosed || t.Status == StatusFixed) {
 			t.Status, t.FixedPR, t.FixedCommit, t.FixedRepo = StatusFixed, u.Number, u.MergeCommit, u.Repo
+			t.IssueReopening = false
 		}
 	}
 	if err := tx.AddHistory(ctx, History{TicketID: t.ID, Source: "gitea", Kind: string(u.Change), Payload: map[string]any{

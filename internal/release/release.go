@@ -48,8 +48,6 @@ type Tx interface {
 	UpsertRelease(ctx context.Context, r *Release, fromTag bool) error
 	// Candidates 返回修复提交在该仓库中、处于 status 的工单（修复 PR 可能合在同项目的另一个仓库）。
 	Candidates(ctx context.Context, repoID int64, status ticket.Status) ([]Candidate, error)
-	// LinkTicket 记录工单与版本的关联（ref 为 "commit" 或说明中的引用原文），已存在时忽略。
-	LinkTicket(ctx context.Context, releaseID, ticketID int64, ref string) error
 	// FindRelease 按 tag 或提交在仓库中查找版本（tag 优先）；不存在返回 ErrNotFound。
 	FindRelease(ctx context.Context, repoID int64, tag, sha string) (*Release, error)
 	// AddDeployment 记录版本在环境 env 上线，已记录过时忽略。
@@ -105,7 +103,9 @@ type Git interface {
 type Options struct {
 	Store Store
 	Git   Git
-	Now   func() time.Time
+	// Confirm 是提交人确认的规则（待办 #1314）：工单上线（或没有上线信号的项目发布正式版本）后进入待确认。
+	Confirm ticket.ConfirmPolicy
+	Now     func() time.Time
 }
 
 // Service 同步版本记录、关联工单的修复版本、识别上线（PRD 3.2.0.4）。
@@ -329,6 +329,7 @@ func (s *Service) transit(ctx context.Context, tx Tx, id int64, r *Release, from
 		t.FixedReleaseID = r.ID
 		payload["ref"] = ref
 	}
+	confirm := s.o.Confirm.Begin(t, s.o.Now()) // 从现在起算，不用可能较早的上线时间
 	if err := tx.Update(ctx, t); err != nil {
 		return err
 	}
@@ -337,7 +338,10 @@ func (s *Service) transit(ctx context.Context, tx Tx, id int64, r *Release, from
 	}
 	e := ticket.EventFor(t, kind, from, "", body)
 	e.URL = r.URL
-	return tx.Emit(ctx, e)
+	if err := tx.Emit(ctx, e); err != nil || !confirm {
+		return err
+	}
+	return s.o.Confirm.Announce(ctx, tx, t, r.URL)
 }
 
 // Deployment 是一次上线信号。

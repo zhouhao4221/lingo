@@ -211,7 +211,18 @@ func (x releaseTx) Candidates(ctx context.Context, repoID int64, status ticket.S
 	return out, rows.Err()
 }
 
-func (x releaseTx) LinkTicket(ctx context.Context, releaseID, ticketID int64, ref string) error {
+func (x *ticketTx) ReleaseByTag(ctx context.Context, repoID int64, tag string) (id int64, prerelease bool, err error) {
+	err = x.tx.QueryRowContext(ctx, "SELECT id, prerelease FROM lingo_releases WHERE repo_id = $1 AND tag = $2", repoID, tag).Scan(&id, &prerelease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, ticket.ErrNotFound
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: release %s: %w", tag, err)
+	}
+	return id, prerelease, nil
+}
+
+func (x *ticketTx) LinkTicket(ctx context.Context, releaseID, ticketID int64, ref string) error {
 	if _, err := x.tx.ExecContext(ctx, `INSERT INTO lingo_release_tickets (release_id, ticket_id, ref) VALUES ($1, $2, $3)
 		ON CONFLICT DO NOTHING`, releaseID, ticketID, ref); err != nil {
 		return fmt.Errorf("store: link release ticket: %w", err)

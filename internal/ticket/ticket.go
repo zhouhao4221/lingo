@@ -118,6 +118,16 @@ type Ticket struct {
 	FixedRepo      string // 修复 PR 所在仓库 "owner/name"；为空表示与工单仓库相同
 	Milestone      string
 	DueDate        *time.Time
+
+	// 提交人确认（待办 #1314），见 confirm.go
+	ConfirmStatus     ConfirmStatus
+	ConfirmSince      *time.Time // 进入待确认的时间
+	ConfirmRemindedAt *time.Time // 到期前提醒的时间
+	ConfirmAt         *time.Time // 确认、自动确认或退回的时间
+	ConfirmVia        string     // api | mcp | go | auto
+	ConfirmExempt     bool       // 不发起确认：历史工单；Issue 重开后清除
+	// IssueReopening 表示提交人退回后主 Issue 尚未确认重开：期间 Issue 为关闭的快照不改变工单状态。
+	IssueReopening bool
 }
 
 var (

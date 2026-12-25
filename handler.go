@@ -24,6 +24,8 @@ import (
 // 按实际进入待确认的时间从早到晚、同一时间按 ID 从小到大，翻页用 cursor（上一页的 next_cursor，不能与 before 同用；无重复，
 // 翻页开始前已提交的不会遗漏，翻页期间新进入的不保证出现在本轮翻页里）；
 // 其他取值返回 400；
+// 提交人确认（待办 #1314）：POST /tickets/{id}/confirm（确认完成）、POST /tickets/{id}/return（还有问题，{"reason"} 必填）；
+// 补记修复 / 标记已上线（reviewer / admin）：POST /tickets/{id}/fix（字段见 TicketFix，status 与 basis 必填）；
 // 需求视角：POST / GET /tickets/{id}/perspectives；
 // 项目与版本：GET /projects、GET /releases、GET /releases/{id}；
 // 后台：POST /tickets/{id}/forward|answer|merge|reject、POST /tickets/{id}/reject-forwarded（驳回已转研发工单）、
@@ -270,6 +272,25 @@ func (l *Lingo) newRESTHandler() http.Handler {
 			return Ticket{}, err
 		}
 		return l.RejectForwardedTicket(ctx(r), user(r), id, in.Reason)
+	})
+	triage("confirm", func(r *httpapi.Request, id int64) (Ticket, error) {
+		return l.ConfirmTicket(ctx(r), user(r), id)
+	})
+	triage("return", func(r *httpapi.Request, id int64) (Ticket, error) {
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		if err := r.Decode(&in); err != nil {
+			return Ticket{}, err
+		}
+		return l.ReturnTicket(ctx(r), user(r), id, in.Reason)
+	})
+	triage("fix", func(r *httpapi.Request, id int64) (Ticket, error) {
+		var in TicketFix
+		if err := r.Decode(&in); err != nil {
+			return Ticket{}, err
+		}
+		return l.RecordTicketFix(ctx(r), user(r), id, in)
 	})
 	rt.Handle("POST /tickets/{id}/comments/resync", func(r *httpapi.Request) (any, error) {
 		id, err := r.PathID("id")

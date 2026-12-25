@@ -143,7 +143,7 @@ Gitea **没有** GitHub 那样的 Deployments / Environments API，“发版”�
 
 1. **Gitea Actions 部署流水线（≥1.25）**：订阅 `workflow_run` 事件，`action=completed` 且 `conclusion=success`，工作流名或文件名匹配配置（如 `deploy-prod.yml`），用 run 的 `head_sha` / tag 对应到版本 → 该版本的工单状态改为“已上线”。补偿用 `GET /repos/{o}/{r}/actions/runs?status=success`。
 2. **提交状态（commit status）**：外部 CI/CD（Jenkins、Drone、ArgoCD 等）部署成功后调用 `POST /repos/{o}/{r}/statuses/{sha}`，`context` 约定为 `deploy/production`；灵工订阅 `status` 事件识别。不用 Gitea Actions 的团队用这种方式最通用。
-3. **接入方直接告诉灵工**：公开方法 `MarkDeployed(ctx, repo, tag, env)`，由接入方的部署脚本调用。最简单，也是 1、2 都不适用时的兜底。
+3. **接入方直接告诉灵工**：公开方法 `MarkDeployed(ctx, repo, tag, env)`，由接入方的部署脚本调用。最简单，也是 1、2 都不适用时的兜底；只用这种方式时设 `Repo.Deploy.Manual`，否则灵工认为项目没有上线信号，发布正式版本就请提交人确认。
 
 需要灵工主动触发部署时（不建议默认开启），可用 `POST /repos/{o}/{r}/actions/workflows/{workflow_id}/dispatches`（≥1.24）。
 
@@ -190,7 +190,7 @@ Gitea **没有** GitHub 那样的 Deployments / Environments API，“发版”�
 4. **webhook_deliveries 表**（delivery_id 唯一）加上业务键幂等（见第 10 节），对账游标（每个仓库的 `since`）单独保存。
 5. **版本关联**从“解析版本说明”改为“比较两个 tag 的提交 + 解析说明补漏”（第 7.2 节）。
 6. **PRD 非功能需求**中 Gitea 版本“待定”改为：最低 1.22，使用 Actions 上线信号需 1.25 及以上。
-7. 和研发 Agent 约定（写进 Agent 的提示词或仓库 CONTRIBUTING）：PR 使用 `Fixes owner/repo#N`；面向用户的回复用 MCP 工具或 `/reply` 前缀；需要补充信息时加 `review/need-info` 标签。
+7. 和研发 Agent 约定（写进 Agent 的提示词或仓库 CONTRIBUTING）：PR 使用 `Fixes owner/repo#N`（写全仓库名，跨仓库修复同样适用），不要只评论“已上线”后手动关闭 Issue——灵工会判为关闭未修复，需后台用 `RecordTicketFix` 补记；面向用户的回复用 MCP 工具或 `/reply` 前缀；需要补充信息时加 `review/need-info` 标签。
 
 ## 12. 仓库配置与启动自检
 

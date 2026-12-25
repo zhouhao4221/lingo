@@ -26,7 +26,7 @@ type Tx interface {
 	// LockByID 查找并锁定工单；不存在返回 ErrNotFound。
 	LockByID(ctx context.Context, id int64) (*Ticket, error)
 	// Update 保存可变字段（RepoID、Type、Title、Status、IssueNumber、MergedInto、TriageSince、GiteaUpdatedAt、
-	// FixedPR、FixedCommit、Milestone、DueDate），并刷新 updated_at。
+	// FixedPR、FixedCommit、Milestone、DueDate、确认记录与 IssueReopening），并刷新 updated_at。
 	Update(ctx context.Context, t *Ticket) error
 	// Insert 新建工单，回填 ID、CreatedAt、UpdatedAt。
 	Insert(ctx context.Context, t *Ticket) error
@@ -44,6 +44,15 @@ type Tx interface {
 	LockOverdue(ctx context.Context, s Scope, before time.Time, limit int) ([]*Ticket, error)
 	// MarkReminded 记录提醒时间。
 	MarkReminded(ctx context.Context, id int64, at time.Time) error
+	// LockConfirmDue 锁定并返回最多 limit 张到期的待确认工单（released / deployed），跳过已被锁定的：尚未提醒且在 remindDue
+	// 或之前进入待确认的，以及在 confirmDue 或之前进入待确认、且提醒不晚于 remindedBefore 的。
+	LockConfirmDue(ctx context.Context, s Scope, remindDue, confirmDue, remindedBefore time.Time, limit int) ([]*Ticket, error)
+	// MarkConfirmReminded 记录待确认提醒时间，不刷新 updated_at。
+	MarkConfirmReminded(ctx context.Context, id int64, at time.Time) error
+	// ReleaseByTag 返回仓库中已同步的版本；不存在返回 ErrNotFound。
+	ReleaseByTag(ctx context.Context, repoID int64, tag string) (id int64, prerelease bool, err error)
+	// LinkTicket 记录工单与版本的关联（ref 为 "commit"、说明中的引用原文，或人工补记的 "manual"），已存在时忽略。
+	LinkTicket(ctx context.Context, releaseID, ticketID int64, ref string) error
 	// AddComment 写一条工单评论（用户补充或后台答复），返回评论 ID。
 	AddComment(ctx context.Context, c Comment) (int64, error)
 	// MarkCommentsForwarded 标记工单的补充评论已随 Issue 正文转出。
@@ -153,6 +162,8 @@ const (
 	OpSyncPerspectives = "sync_perspectives"
 	// OpCloseIssue 在工单转研发后被驳回时关闭工单的主 Issue（只关闭这一个，不动其他 Issue 与 PR）。
 	OpCloseIssue = "close_issue"
+	// OpReopenIssue 在提交人反馈上线后仍有问题时重开工单的主 Issue。
+	OpReopenIssue = "reopen_issue"
 )
 
 // Task 是 Gitea 写操作任务（outbox kind=gitea）。

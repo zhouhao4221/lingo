@@ -135,6 +135,39 @@ func publicIssueClose(c *ticket.IssueClose, err error) (IssueClose, error) {
 		Failures: c.Failures, LastError: c.LastError, UpdatedAt: c.UpdatedAt}, nil
 }
 
+// ConfirmTicket 由提交人确认工单已完成（待办 #1314）：工单须在待确认（Ticket.Confirmation.Status 为 pending）。Status 不变，
+// 确认状态变为 confirmed，发出 ticket.confirmed。已确认（含自动确认）的重复调用返回当前工单，不重复通知。
+// 只有提交人本人可以确认：其他能看到工单的人返回 ErrForbidden，看不到的返回 ErrNotFound；不在待确认、或工单已合并到
+// 其他工单（由主工单提交人确认）时返回 ErrConflict。
+func (l *Lingo) ConfirmTicket(ctx context.Context, u User, id int64) (Ticket, error) {
+	t, err := l.tickets.Confirm(ctx, l.principal(u), id)
+	return l.ticketResult(u, t, err)
+}
+
+// ReturnTicket 由提交人反馈上线后还有问题（待办 #1314），reason 必填；权限与前提同 ConfirmTicket，已确认完成的返回 ErrConflict。
+// 工单回到 in_progress（清除修复版本与上线时间），确认状态变为 returned；原因作为提交人的补充保存，并由 Run 异步重开主 Issue、
+// 把原因发为 Issue 评论。Issue 重开前，Webhook 与对账看到的关闭状态不会改变工单。再次上线后重新请提交人确认。
+// 发出 ticket.status（正文不含原因）与 ticket.comment（原因）。
+func (l *Lingo) ReturnTicket(ctx context.Context, u User, id int64, reason string) (Ticket, error) {
+	t, err := l.tickets.Return(ctx, l.principal(u), id, reason)
+	return l.ticketResult(u, t, err)
+}
+
+// RecordTicketFix 补记修复或标记已上线（待办 #1314，仅 reviewer / admin），用于 PR 没写关闭关键词、跨仓库修复或手动关闭 Issue
+// 而灵工没有识别到修复的情况。可从 open、in_progress、need_info、closed 记为 fixed / released / deployed，也可从 fixed、
+// released 继续向前；其他状态、同级或倒退返回 ErrConflict。依据、修复信息与操作人写入审计。
+//
+// 通知沿用现有规则：fixed 发 ticket.status，released 发 ticket.released，deployed 发 ticket.deployed；随后按规则请提交人确认
+// （TicketFix.SkipConfirm 与历史工单除外）。只改灵工中的工单，不改动 Gitea 的 Issue 与 PR。
+func (l *Lingo) RecordTicketFix(ctx context.Context, u User, id int64, f TicketFix) (Ticket, error) {
+	if err := l.ensureProjects(ctx); err != nil {
+		return Ticket{}, err
+	}
+	t, err := l.tickets.RecordFix(ctx, l.principal(u), id, ticket.FixRecord{Status: ticket.Status(f.Status), Repo: f.Repo, PR: f.PR,
+		Commit: f.Commit, Tag: f.Tag, DeployedAt: f.DeployedAt, Basis: f.Basis, SkipConfirm: f.SkipConfirm})
+	return l.ticketResult(u, t, err)
+}
+
 // SetAutoForward 在运行时覆盖项目 project 下工单类型 t 是否自动转出（仅 admin），存入数据库并优先于
 // Project.AutoForward；u 为操作人，用于权限校验与留痕。
 func (l *Lingo) SetAutoForward(ctx context.Context, u User, project string, t TicketType, on bool) error {
@@ -608,6 +641,10 @@ func (l *Lingo) publicTicket(t *ticket.Ticket) Ticket {
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, TriageSince: t.TriageSince}
 	if t.Repo != "" && t.IssueNumber != 0 {
 		out.IssueURL = l.issueURL(t.Repo, t.IssueNumber)
+	}
+	if t.ConfirmStatus != ticket.ConfirmNone {
+		out.Confirmation = &TicketConfirmation{Status: ConfirmStatus(t.ConfirmStatus), Since: t.ConfirmSince,
+			DueAt: l.confirmPolicy().Due(t), ResolvedAt: t.ConfirmAt, Via: t.ConfirmVia}
 	}
 	return out
 }

@@ -296,12 +296,31 @@ func (s *Store) AutoForwardOverrides(ctx context.Context, keys []string) (map[st
 }
 
 func (x *ticketTx) LockOverdue(ctx context.Context, s ticket.Scope, before time.Time, limit int) ([]*ticket.Ticket, error) {
-	rows, err := x.tx.QueryContext(ctx, "SELECT "+ticketColumns+`
-		WHERE t.status = 'pending_triage' AND COALESCE(t.triage_reminded_at, t.triage_since) < $1
+	return x.lockMany(ctx, `t.status = 'pending_triage' AND COALESCE(t.triage_reminded_at, t.triage_since) < $1
 		  AND p.enabled AND `+scopeSQL(3)+`
-		ORDER BY t.id LIMIT $2 FOR UPDATE OF t SKIP LOCKED`, append([]any{before, limit}, scopeArgs(s)...)...)
+		ORDER BY t.id LIMIT $2`, append([]any{before, limit}, scopeArgs(s)...)...)
+}
+
+func (x *ticketTx) LockConfirmDue(ctx context.Context, s ticket.Scope, remindDue, confirmDue, remindedBefore time.Time, limit int) ([]*ticket.Ticket, error) {
+	return x.lockMany(ctx, `t.confirm_status = 'pending' AND t.status IN ('released', 'deployed')
+		  AND ((t.confirm_reminded_at IS NULL AND t.confirm_since <= $1)
+		    OR (t.confirm_reminded_at <= $3 AND t.confirm_since <= $2))
+		  AND p.enabled AND `+scopeSQL(5)+`
+		ORDER BY t.id LIMIT $4`, append([]any{remindDue, confirmDue, remindedBefore, limit}, scopeArgs(s)...)...)
+}
+
+func (x *ticketTx) MarkConfirmReminded(ctx context.Context, id int64, at time.Time) error {
+	if _, err := x.tx.ExecContext(ctx, "UPDATE lingo_tickets SET confirm_reminded_at = $2 WHERE id = $1", id, at); err != nil {
+		return fmt.Errorf("store: mark confirm reminded %d: %w", id, err)
+	}
+	return nil
+}
+
+// lockMany 锁定并返回符合条件（含 ORDER BY / LIMIT）的工单，跳过已被其他事务锁定的。
+func (x *ticketTx) lockMany(ctx context.Context, where string, args ...any) ([]*ticket.Ticket, error) {
+	rows, err := x.tx.QueryContext(ctx, "SELECT "+ticketColumns+" WHERE "+where+" FOR UPDATE OF t SKIP LOCKED", args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: lock overdue: %w", err)
+		return nil, fmt.Errorf("store: lock tickets: %w", err)
 	}
 	defer rows.Close()
 	var out []*ticket.Ticket

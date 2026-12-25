@@ -112,10 +112,11 @@ func (w *Worker) processDelivery(ctx context.Context, d store.Delivery) error {
 	return w.applyRelease(ctx, ev, d.ReceivedAt)
 }
 
-// needsBot 报告处理该类事件是否依赖机器人账号：评论要识别机器人自己发的，opened 要采信机器人建单的标记。
+// needsBot 报告处理该类事件是否依赖机器人账号：评论要识别机器人自己发的，opened 要采信机器人建单的标记，
+// reopened 要识别提交人退回后机器人自己重开的。
 func needsBot(k webhook.Kind) bool {
 	switch k {
-	case webhook.CommentCreated, webhook.CommentEdited, webhook.CommentDeleted, webhook.IssueOpened:
+	case webhook.CommentCreated, webhook.CommentEdited, webhook.CommentDeleted, webhook.IssueOpened, webhook.IssueReopened:
 		return true
 	}
 	return false
@@ -179,7 +180,8 @@ func (w *Worker) applyIssue(ctx context.Context, ev *webhook.Event, received tim
 		}
 	}
 	return w.o.Tickets.ApplyIssue(ctx, ticket.IssueUpdate{Change: change, Repo: ev.Repo, Number: ev.IssueNumber,
-		MarkerTicketID: ev.MarkerTicketID, Sender: ev.Sender, DeliveryID: ev.DeliveryID, ReceivedAt: received, Current: cur})
+		MarkerTicketID: ev.MarkerTicketID, Sender: ev.Sender, FromBot: ev.FromBot, DeliveryID: ev.DeliveryID,
+		ReceivedAt: received, Current: cur})
 }
 
 func snapshot(is *gitea.Issue) ticket.IssueState {

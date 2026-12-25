@@ -278,6 +278,8 @@ l, err := lingo.New(lingo.Config{ /* … */ Tools: []lingo.Tool{orderTool, leave
 | `GET /triage`、`GET /triage/summary`、`POST /tickets/{id}/forward\|answer\|merge\|reject` | 后台确认（reviewer / admin） |
 | `POST /tickets/{id}/knowledge/reextract` | 按新规则（只用 ReplyMarked 范围内的评论）为来源未知的旧抽取知识重新抽取一条待审核候选（Go `ReextractTicketKnowledge`，reviewer / admin，限 `User.Projects`，REQ-012）：旧条目不改；已有可信候选时返回它（`exists`，不调用模型）；只适用于已结案的 Bug / 需求且已有来源未知的抽取条目（否则 409）；无抽取模型 501 |
 | `POST /tickets/{id}/comments/resync` | 按当前 `ReplyMode` 重新同步工单主 Issue 的历史 Gitea 评论（Go `ResyncTicketComments`，reviewer / admin，限 `User.Projects`）：用于切换为 `ReplyAll` 后回补此前存为内部的评论；处理同 Webhook（跳过机器人、去重、编辑、已删除不恢复），默认不通知（body `{"notify":true}` 时照常通知），幂等，只读 Gitea；返回各项计数 |
+| `POST /tickets/{id}/confirm`、`POST /tickets/{id}/return` | 工单上线后由提交人本人确认完成，或反馈还有问题（`{"reason"}` 必填，工单回到处理中并重开 Issue），见「上线确认」 |
+| `POST /tickets/{id}/fix` | 补记修复 / 标记已上线（Go `RecordTicketFix`，reviewer / admin）：`status` 为 `fixed`\|`released`\|`deployed`，`basis`（依据）必填，另可带 `repo`、`pr`、`commit`、`tag`（`released` 必填）、`deployed_at`、`skip_confirm` |
 | `POST /tickets/{id}/reject-forwarded`、`GET /tickets/{id}/issue-close`、`POST /tickets/{id}/issue-close/retry` | 驳回已转研发工单（只关闭关联 Issue，异步可重试）及关闭进度 / 重试（reviewer / admin） |
 | `GET /events?after=` | 变更流（与 `Notifier` 同源） |
 | `GET /releases`、`GET /releases/{id}` | 版本记录、关联工单与上线记录 |
@@ -292,17 +294,32 @@ l, err := lingo.New(lingo.Config{ /* … */ Tools: []lingo.Tool{orderTool, leave
 
 ### MCP 工具
 
-`list_projects`、`list_ticket_types`、`create_ticket`、`get_ticket`、`list_my_tickets`、`list_visible_tickets`、`reply_ticket`、`add_perspective`、`list_perspectives`、`list_events`、`list_triage`、`forward_ticket`、`answer_ticket`、`merge_ticket`、`reject_ticket`、`reject_forwarded_ticket`、`get_issue_close`、`retry_issue_close`、`list_releases`、`get_release`、`get_llm_usage`、`ask`、`list_conversations`、`list_conversation_messages`、`confirm_action`、`cancel_action`、`rate_message`、`search_knowledge`；另列出调用者可调用的业务数据工具（`Config.Tools`，按 `User.Scopes` 过滤）。
+`list_projects`、`list_ticket_types`、`create_ticket`、`get_ticket`、`list_my_tickets`、`list_visible_tickets`、`reply_ticket`、`add_perspective`、`list_perspectives`、`list_events`、`list_triage`、`forward_ticket`、`answer_ticket`、`merge_ticket`、`reject_ticket`、`reject_forwarded_ticket`、`get_issue_close`、`retry_issue_close`、`confirm_ticket`、`return_ticket`、`record_ticket_fix`、`list_releases`、`get_release`、`get_llm_usage`、`ask`、`list_conversations`、`list_conversation_messages`、`confirm_action`、`cancel_action`、`rate_message`、`search_knowledge`；另列出调用者可调用的业务数据工具（`Config.Tools`，按 `User.Scopes` 过滤）。
 
 ### 事件
 
-`ticket.created`、`ticket.status`、`ticket.comment`、`ticket.scheduled`、`ticket.released`、`ticket.deployed`、`triage.required`、`triage.overdue`、`triage.resolved`、`ticket.perspective_added`、`ticket.perspective_missing`。至少一次投递、同一工单按序，接入方按 `Event.ID` 去重。
+`ticket.created`、`ticket.status`、`ticket.comment`、`ticket.scheduled`、`ticket.released`、`ticket.deployed`、`ticket.confirm_required`、`ticket.confirmed`、`triage.required`、`triage.overdue`、`triage.resolved`、`ticket.perspective_added`、`ticket.perspective_missing`。至少一次投递、同一工单按序，接入方按 `Event.ID` 去重。
+
+### 上线确认
+
+工单上线后由提交人确认才算完成。确认状态在 `Ticket.Confirmation`（JSON `confirmation`）中，与 `status` 相互独立，`status` 仍为 `deployed`（或 `released`）。
+
+- **进入待确认**（`pending`）：工单 `deployed` 时；项目的所有仓库都没有声明上线信号（`Repo.Deploy`）时，正式版本 `released` 即进入。发出 `ticket.confirm_required`。
+- **提交人处理**：`ConfirmTicket` 确认完成（`confirmed`）；`ReturnTicket` 反馈还有问题（`returned`，原因必填），工单回到 `in_progress`，灵工重开 Issue 并附上原因，再次上线后重新确认。
+- **自动确认**：默认 7 天（`Config.AutoConfirmDays`，负数关闭），到期前 1 天再发一次 `ticket.confirm_required`（`Action` 为 `remind`）；确认后发 `ticket.confirmed`（`Action` 为 `confirm` 或 `auto`）。
+- **不发起确认**：升级到迁移 0011 时已关闭或已上线的历史工单；合并的工单（只由主工单提交人确认）。
+
+**研发规范**（否则灵工识别不到修复，工单会停在“关闭未修复”）：
+
+1. PR 正文写 `Fixes owner/repo#N`，写全仓库名，跨仓库修复同样适用；不要只在 Issue 里评论“已上线”再手动关闭。
+2. 声明上线信号：`Repo.Deploy.Workflow`（Gitea Actions 工作流）、`StatusContext`（提交状态），或部署脚本调用 `MarkDeployed` 并设 `Repo.Deploy.Manual: true`。
+3. 漏写关键词或手动关单时，由后台用 `RecordTicketFix` 补记，写明依据；纠正历史工单设 `SkipConfirm`。
 
 ### Gitea 配置
 
 - 创建机器人账号与令牌，scope：`write:issue`、`read:repository`、`read:user`（开启 `AutoRegisterWebhook` 另需 `write:repository`）。
 - 把 Webhook 指向 `WebhookHandler` 并设置共享密钥，或配置 `AutoRegisterWebhook` 与 `WebhookURL` 自动注册；灵工部署在内网时，需在 Gitea 的 `[security] ALLOWED_HOST_LIST` 中放行。
-- 研发以 `/reply` 开头的评论（或 MCP 的 `reply_ticket`）回复提交人；PR 中写 `Fixes #N` 关闭 Issue。
+- 研发以 `/reply` 开头的评论（或 MCP 的 `reply_ticket`）回复提交人；PR 正文写 `Fixes owner/repo#N`（见「上线确认」中的研发规范）。
 - `l.SelfCheck(ctx)`（启动时也会执行）报告版本、权限、标签、Webhook、模板与工作流问题。
 - 令牌只应发往 `BaseURL`：设置 `GiteaConfig.RejectRedirects: true` 后，所有 Gitea 请求都不跟随 HTTP 重定向（同主机、子域、跨域、https→http 降级一律拒绝），按不可重试的配置错误报告；默认关闭，行为不变。
 

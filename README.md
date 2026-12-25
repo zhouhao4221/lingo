@@ -270,6 +270,8 @@ Model and Gitea connection settings (addresses, tokens / API keys, webhook secre
 | `GET /triage`, `GET /triage/summary`, `POST /tickets/{id}/forward\|answer\|merge\|reject` | Triage (reviewer / admin) |
 | `POST /tickets/{id}/knowledge/reextract` | Re-extract a pending knowledge candidate under the new rules (ReplyMarked-scope comments only) for a ticket whose extracted knowledge has unknown provenance (Go `ReextractTicketKnowledge`, reviewer / admin within `User.Projects`, REQ-012); the old entry is untouched; returns an existing trusted candidate as `exists` without calling the model; only for closed bug / feature tickets that have such an entry (otherwise 409); 501 without an extraction model |
 | `POST /tickets/{id}/comments/resync` | Re-sync a ticket's main-issue Gitea comments under the current `ReplyMode` (Go `ResyncTicketComments`, reviewer / admin within `User.Projects`), e.g. to backfill comments stored as internal before switching to `ReplyAll`; same handling as webhooks (bot comments skipped, dedup, edits, locally deleted stay deleted), silent by default (body `{"notify":true}` notifies as usual), idempotent, reads Gitea only; returns counts |
+| `POST /tickets/{id}/confirm`, `POST /tickets/{id}/return` | After a ticket goes live, its submitter confirms it is done, or reports a remaining problem (`{"reason"}` required; the ticket goes back to in progress and its issue is reopened). See "Submitter confirmation" |
+| `POST /tickets/{id}/fix` | Record a fix / mark as deployed (Go `RecordTicketFix`, reviewer / admin): `status` is `fixed`\|`released`\|`deployed`, `basis` (the evidence) is required; optional `repo`, `pr`, `commit`, `tag` (required for `released`), `deployed_at`, `skip_confirm` |
 | `POST /tickets/{id}/reject-forwarded`, `GET /tickets/{id}/issue-close`, `POST /tickets/{id}/issue-close/retry` | Reject a forwarded ticket (closes only its linked issue, async and retryable), close progress / retry (reviewer / admin) |
 | `GET /events?after=` | Event feed (same events as the `Notifier`) |
 | `GET /releases`, `GET /releases/{id}` | Releases with linked tickets and deployments |
@@ -284,17 +286,32 @@ Write requests must use `Content-Type: application/json` (CSRF protection); erro
 
 ### MCP tools
 
-`list_projects`, `list_ticket_types`, `create_ticket`, `get_ticket`, `list_my_tickets`, `list_visible_tickets`, `reply_ticket`, `add_perspective`, `list_perspectives`, `list_events`, `list_triage`, `forward_ticket`, `answer_ticket`, `merge_ticket`, `reject_ticket`, `reject_forwarded_ticket`, `get_issue_close`, `retry_issue_close`, `list_releases`, `get_release`, `get_llm_usage`, `ask`, `list_conversations`, `list_conversation_messages`, `confirm_action`, `cancel_action`, `rate_message`, `search_knowledge`; plus the business data tools the caller may call (`Config.Tools`, filtered by `User.Scopes`).
+`list_projects`, `list_ticket_types`, `create_ticket`, `get_ticket`, `list_my_tickets`, `list_visible_tickets`, `reply_ticket`, `add_perspective`, `list_perspectives`, `list_events`, `list_triage`, `forward_ticket`, `answer_ticket`, `merge_ticket`, `reject_ticket`, `reject_forwarded_ticket`, `get_issue_close`, `retry_issue_close`, `confirm_ticket`, `return_ticket`, `record_ticket_fix`, `list_releases`, `get_release`, `get_llm_usage`, `ask`, `list_conversations`, `list_conversation_messages`, `confirm_action`, `cancel_action`, `rate_message`, `search_knowledge`; plus the business data tools the caller may call (`Config.Tools`, filtered by `User.Scopes`).
 
 ### Events
 
-`ticket.created`, `ticket.status`, `ticket.comment`, `ticket.scheduled`, `ticket.released`, `ticket.deployed`, `triage.required`, `triage.overdue`, `triage.resolved`, `ticket.perspective_added`, `ticket.perspective_missing`. Delivery is at-least-once in per-ticket order; de-duplicate by `Event.ID`.
+`ticket.created`, `ticket.status`, `ticket.comment`, `ticket.scheduled`, `ticket.released`, `ticket.deployed`, `ticket.confirm_required`, `ticket.confirmed`, `triage.required`, `triage.overdue`, `triage.resolved`, `ticket.perspective_added`, `ticket.perspective_missing`. Delivery is at-least-once in per-ticket order; de-duplicate by `Event.ID`.
+
+### Submitter confirmation
+
+A ticket is done only once its submitter confirms it after it goes live. The confirmation is in `Ticket.Confirmation` (JSON `confirmation`) and is independent of `status`, which stays `deployed` (or `released`).
+
+- **Waiting** (`pending`): when the ticket becomes `deployed`; or, if no repository of the project declares a deployment signal (`Repo.Deploy`), when it is `released` in a stable version. Emits `ticket.confirm_required`.
+- **Submitter's answer**: `ConfirmTicket` completes it (`confirmed`); `ReturnTicket` reports a remaining problem (`returned`, reason required): the ticket goes back to `in_progress`, Lingo reopens the issue with the reason, and the next deployment asks again.
+- **Auto-confirmation**: after 7 days by default (`Config.AutoConfirmDays`, negative disables it). One day before, `ticket.confirm_required` is sent once more with `Action` `remind`. Completion emits `ticket.confirmed` with `Action` `confirm` or `auto`.
+- **Not asked**: tickets already closed or deployed when migration 0011 is applied; merged tickets (only the main ticket's submitter confirms).
+
+**Development rules** (without them Lingo cannot see the fix and the ticket stays "closed, not fixed"):
+
+1. Write `Fixes owner/repo#N` in the PR description with the full repository name, including for cross-repository fixes. Do not just comment "deployed" on the issue and close it by hand.
+2. Declare a deployment signal: `Repo.Deploy.Workflow` (Gitea Actions workflow), `StatusContext` (commit status), or call `MarkDeployed` from the deploy script and set `Repo.Deploy.Manual: true`.
+3. If the keyword was missed or the issue was closed by hand, a reviewer records the fix with `RecordTicketFix` and states the evidence; set `SkipConfirm` when correcting historical tickets.
 
 ### Gitea setup
 
 - Create a bot account and token with `write:issue`, `read:repository` and `read:user` (plus `write:repository` for `AutoRegisterWebhook`).
 - Point a webhook at `WebhookHandler` with the shared secret, or set `AutoRegisterWebhook` and `WebhookURL`. If Lingo runs on a private network, allow it in Gitea's `[security] ALLOWED_HOST_LIST`.
-- Developers reply to the submitter with comments starting with `/reply` (or via the MCP `reply_ticket` tool) and close issues from PRs with `Fixes #N`.
+- Developers reply to the submitter with comments starting with `/reply` (or via the MCP `reply_ticket` tool) and write `Fixes owner/repo#N` in PR descriptions (see the development rules under "Submitter confirmation").
 - `l.SelfCheck(ctx)` (also run at startup) reports version, permission, label, webhook, template and workflow problems.
 - Keep the token on `BaseURL`: with `GiteaConfig.RejectRedirects: true`, no Gitea request follows an HTTP redirect (same host, subdomain, cross-host and https→http downgrade are all refused) and the redirect is reported as a non-retryable configuration error. Off by default; behavior is unchanged.
 

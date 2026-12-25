@@ -54,6 +54,22 @@ func statusName(s string) string {
 	return s
 }
 
+// ticketStatus 是工单状态的说法，含提交人确认的情况（待办 #1314）；按状态汇总时没有单张工单，用 statusName。
+func ticketStatus(t *ticket.Ticket) string {
+	name := statusName(string(t.Status))
+	switch t.ConfirmStatus {
+	case ticket.ConfirmPending:
+		return name + "，待提交人确认"
+	case ticket.ConfirmDone:
+		return "已完成（" + name + "，提交人已确认）"
+	case ticket.ConfirmAutoDone:
+		return "已完成（" + name + "，到期自动确认）"
+	case ticket.ConfirmReturned:
+		return name + "（提交人反馈上线后仍有问题）"
+	}
+	return name
+}
+
 func typeName(t string) string {
 	if n, ok := typeNames[t]; ok {
 		return n
@@ -62,7 +78,7 @@ func typeName(t string) string {
 }
 
 func ticketLine(t *ticket.Ticket) string {
-	return fmt.Sprintf("- #%d %s（%s · %s）", t.ID, oneLine(t.Title), typeName(t.Type), statusName(string(t.Status)))
+	return fmt.Sprintf("- #%d %s（%s · %s）", t.ID, oneLine(t.Title), typeName(t.Type), ticketStatus(t))
 }
 
 func candidatesText(ts []*ticket.Ticket, total int) string {
