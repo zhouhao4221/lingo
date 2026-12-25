@@ -197,6 +197,26 @@ func TestRecordFixReturnAndAutoConfirm(t *testing.T) {
 		t.Fatalf("after late bot reopen = %+v %v", tk, err)
 	}
 
+	// Issue 仍打开，Gitea 短暂返回 404 又恢复：保留已上线与待确认
+	since := tk.Confirmation.Since
+	label := func(delivery string, hidden bool, n int, status string) lingo.Ticket {
+		t.Helper()
+		g.mu.Lock()
+		g.hidden = hidden
+		g.issues[0]["updated_at"] = time.Now().Add(time.Duration(n) * time.Minute).Format(time.RFC3339)
+		g.mu.Unlock()
+		if w := deliver(l.WebhookHandler(), delivery, "issues", `{"action":"label_updated","issue":{"id":1000,"number":40},"repository":{"full_name":"demo/api"},
+			"sender":{"login":"dev"}}`, "s"); w.Code != 200 {
+			t.Fatalf("deliver: %d", w.Code)
+		}
+		waitProcessed(t, db, n)
+		return waitTicket(t, l, alice, id, status)
+	}
+	label("gone", true, 2, "abnormal")
+	if tk = label("back", false, 3, "deployed"); tk.Confirmation == nil || tk.Confirmation.Status != lingo.ConfirmPending || !tk.Confirmation.Since.Equal(*since) {
+		t.Fatalf("after 404 recovery = %+v", tk)
+	}
+
 	// 新的 Run 启动即检查一次：先提醒，提醒满 1 天后才自动确认
 	age := func(q string) {
 		t.Helper()

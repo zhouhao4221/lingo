@@ -249,13 +249,18 @@ func (s *Sync) applyIssue(ctx context.Context, tx Tx, t *Ticket, u IssueUpdate, 
 			return err
 		}
 		s.transitIssue(t, u, removing)
-		if prev == StatusAbnormal && cur.State == "closed" && !t.Status.active() && t.Status != StatusAbnormal {
-			// 恢复到进入 abnormal 之前的修复进度：人工补记的修复可能没有 PR，已上线的也不应退回 fixed
+		if prev == StatusAbnormal && t.Status != StatusAbnormal {
+			// Issue 又能读到：进入 abnormal 之前已修复的恢复原状态与确认记录，不论 Issue 是否打开（人工补记不关闭 Issue，
+			// 也可能没有 PR）；只有研发重开 Issue 才说明修复被否定
 			from, err := tx.AbnormalFrom(ctx, t.ID)
 			if err != nil {
 				return err
 			}
-			if from.fixed() {
+			switch {
+			case !from.fixed():
+			case u.Change == IssueReopened && !u.FromBot && cur.State == "open":
+				reopenTicket(t)
+			default:
 				t.Status = from
 			}
 		}

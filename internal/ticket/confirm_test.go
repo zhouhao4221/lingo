@@ -415,6 +415,62 @@ func TestRecordFix(t *testing.T) {
 	}
 }
 
+// 补记修复 / 上线后 Issue 仍打开的工单：Issue 短暂读不到（404）又恢复时保留原状态、修复记录与确认记录；
+// 恢复是由研发重开 Issue 触发的，仍回到处理中；没有修复的照旧回到处理中。
+func TestAbnormalRecoveryWithOpenIssue(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		from    Status
+		confirm ConfirmStatus
+		change  IssueChange
+		bot     bool
+		want    Status
+		keep    bool
+	}{
+		"deployed pending":        {StatusDeployed, ConfirmPending, IssueSynced, false, StatusDeployed, true},
+		"deployed confirmed":      {StatusDeployed, ConfirmDone, IssueLabeled, false, StatusDeployed, true},
+		"deployed auto confirmed": {StatusDeployed, ConfirmAutoDone, IssueAssigned, false, StatusDeployed, true},
+		"released pending":        {StatusReleased, ConfirmPending, IssueSynced, false, StatusReleased, true},
+		"fixed":                   {StatusFixed, ConfirmNone, IssueSynced, false, StatusFixed, true},
+		"late bot reopen":         {StatusDeployed, ConfirmPending, IssueReopened, true, StatusDeployed, true},
+		"developer reopen":        {StatusDeployed, ConfirmPending, IssueReopened, false, StatusInProgress, false},
+		"not fixed":               {StatusOpen, ConfirmNone, IssueSynced, false, StatusInProgress, false},
+	} {
+		tk := issueTicket(1, c.from)
+		if c.from.fixed() {
+			tk = pendingTicket(1, c.from)
+			tk.ConfirmStatus = c.confirm
+			if c.confirm == ConfirmNone { // 仅已修复：还没进入待确认
+				tk.ConfirmSince = nil
+			}
+		}
+		before := tk
+		m := newMem(tk)
+		sy := newSync(t, m, t0)
+		for range 2 { // 连续两次读到 404
+			if err := sy.ApplyIssue(ctx, IssueUpdate{Change: IssueDeleted, Repo: "demo/api", Number: 60}); err != nil || m.tickets[1].Status != StatusAbnormal {
+				t.Fatalf("%s: abnormal: %+v %v", name, m.tickets[1], err)
+			}
+		}
+		if err := sy.ApplyIssue(ctx, IssueUpdate{Change: c.change, Repo: "demo/api", Number: 60, FromBot: c.bot,
+			Current: IssueState{State: "open", UpdatedAt: t0.Add(time.Hour)}}); err != nil {
+			t.Fatal(err)
+		}
+		got := m.tickets[1]
+		if got.Status != c.want {
+			t.Errorf("%s: status = %s, want %s", name, got.Status, c.want)
+		}
+		if c.keep && (got.ConfirmStatus != before.ConfirmStatus || (got.ConfirmSince == nil) != (before.ConfirmSince == nil) ||
+			(got.ConfirmSince != nil && !got.ConfirmSince.Equal(*before.ConfirmSince)) || got.FixedPR != before.FixedPR ||
+			got.FixedReleaseID != before.FixedReleaseID || (got.DeployedAt == nil) != (before.DeployedAt == nil)) {
+			t.Errorf("%s: records lost: %+v", name, got)
+		}
+		if !c.keep && (got.ConfirmStatus != ConfirmNone || got.FixedPR != 0 || got.DeployedAt != nil) {
+			t.Errorf("%s: records kept: %+v", name, got)
+		}
+	}
+}
+
 // 人工记为已上线、没有 PR 的工单：Issue 暂时读不到又恢复后，仍是已上线、仍待确认。
 func TestAbnormalRecoveryKeepsDeployed(t *testing.T) {
 	ctx := context.Background()
