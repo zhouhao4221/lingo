@@ -222,6 +222,10 @@ func TestProcessConfirmations(t *testing.T) {
 		var got []string
 		for _, e := range m.events {
 			got = append(got, string(e.Kind)+":"+e.Action)
+			// 接入方会跳过提交人自己触发的事件：系统发出的提醒与自动确认不能带操作人
+			if e.ActorID != "" || e.UserID != "u1" {
+				t.Errorf("at %v: %s actor = %q user = %q", at, e.Kind, e.ActorID, e.UserID)
+			}
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("at %v: events = %v, want %v", at, got, want)

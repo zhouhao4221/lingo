@@ -2,8 +2,10 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +54,92 @@ func TestConfirmMigrationExemptsHistory(t *testing.T) {
 		if exempt != (st != "in_progress") || confirm != "" {
 			t.Errorf("%s: exempt %v confirm %q", st, exempt, confirm)
 		}
+	}
+
+	// 升级后运行后台并上报上线：历史已上线、已关闭的工单不进入待确认、不发任何事件；同版本中刚上线的工单（对照）照常
+	if _, err := db.Exec(`WITH rel AS (INSERT INTO lingo_releases (repo_id, tag, published_at, commit_sha)
+			SELECT id, 'v1.1.0', now(), 'tagsha110' FROM lingo_repos WHERE name = 'api' RETURNING id)
+		UPDATE lingo_tickets SET fixed_release_id = rel.id, deployed_at = CASE WHEN status = 'deployed' THEN now() - interval '30 days' END,
+			status = CASE WHEN status = 'in_progress' THEN 'released' ELSE status END FROM rel`); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	l := manualDeployLingo(t, db, rec)
+	runLingo(t, l)
+	for range 2 {
+		if err := l.MarkDeployed(context.Background(), "demo/api", "v1.1.0", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec.waitFor(t, 2)
+	time.Sleep(time.Second)
+	for _, e := range rec.waitFor(t, 2) {
+		if e.TicketID != seeded["in_progress"] {
+			t.Errorf("historical ticket got event %+v", e)
+		}
+	}
+	var pending, events int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM lingo_tickets WHERE confirm_status <> ''),
+		(SELECT count(*) FROM lingo_events)`).Scan(&pending, &events); err != nil || pending != 1 || events != 2 {
+		t.Errorf("confirming tickets = %d, events = %d, want 1 and 2: %v", pending, events, err)
+	}
+}
+
+// manualDeployLingo 的项目只用 MarkDeployed 上报上线（Deploy.Manual）。
+func manualDeployLingo(t *testing.T, db *sql.DB, n lingo.Notifier) *lingo.Lingo {
+	t.Helper()
+	l, err := lingo.New(lingo.Config{
+		DB: db, Model: nopModel{}, Notifier: n, SkipSelfCheck: true,
+		Gitea: lingo.GiteaConfig{BaseURL: releaseGitea(t).URL, Token: "t", WebhookSecret: "s"},
+		Projects: []lingo.Project{{Key: "demo", Repos: []lingo.Repo{
+			{Owner: "demo", Name: "api", Deploy: lingo.DeploySignal{Manual: true}}, {Owner: "demo", Name: "web"}}}},
+		Authenticate: func(*http.Request) (lingo.User, error) { return lingo.User{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// Deploy.Manual：发布正式版本时只通知已发布，不请提交人确认；MarkDeployed 上报后才进入待确认，重复上报（每次启动）幂等。
+func TestManualDeploySignalConfirmsOnlyAfterMarkDeployed(t *testing.T) {
+	db := testDB(t, true)
+	id := seedTicket(t, db, "fixed")
+	if _, err := db.Exec("UPDATE lingo_tickets SET fixed_commit = 'abc123' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	l := manualDeployLingo(t, db, rec)
+	runLingo(t, l)
+	ctx := context.Background()
+	if err := l.MarkDeployed(ctx, "demo/api", "v1.1.0", ""); !errors.Is(err, lingo.ErrNotFound) {
+		t.Errorf("MarkDeployed before the release is recorded: %v", err) // 接入方须稍后重试
+	}
+	if w := deliver(l.WebhookHandler(), "m1", "release", `{"action":"published","release":{"id":10,"tag_name":"v1.1.0","name":"1.1","body":"",
+		"prerelease":false,"published_at":"2026-11-20T00:00:00Z","html_url":"http://g/demo/api/releases/v1.1.0"},
+		"repository":{"full_name":"demo/api"},"sender":{"login":"dev"}}`, "s"); w.Code != 200 {
+		t.Fatalf("deliver: %d %s", w.Code, w.Body)
+	}
+	rec.waitFor(t, 1)
+	time.Sleep(time.Second)
+	var status, confirm string
+	if err := db.QueryRow("SELECT status, confirm_status FROM lingo_tickets WHERE id = $1", id).Scan(&status, &confirm); err != nil {
+		t.Fatal(err)
+	}
+	if evs := rec.waitFor(t, 1); len(evs) != 1 || evs[0].Kind != lingo.EventTicketReleased || status != "released" || confirm != "" {
+		t.Fatalf("after release: %s %q %+v", status, confirm, evs)
+	}
+	for range 2 {
+		if err := l.MarkDeployed(ctx, "demo/api", "v1.1.0", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec.waitFor(t, 3)
+	time.Sleep(time.Second)
+	evs := rec.waitFor(t, 3)
+	if len(evs) != 3 || evs[1].Kind != lingo.EventTicketDeployed || evs[2].Kind != lingo.EventTicketConfirmRequired ||
+		evs[1].ActorID != "" || evs[2].ActorID != "" || evs[2].UserID != "u1" {
+		t.Errorf("after MarkDeployed: %+v", evs)
 	}
 }
 
@@ -119,6 +207,9 @@ func TestRecordFixReturnAndAutoConfirm(t *testing.T) {
 	}
 	var got []string
 	for _, e := range evs {
+		if (e.Kind == lingo.EventTicketConfirmRequired || e.Kind == lingo.EventTicketConfirmed) && e.ActorID != "" {
+			t.Errorf("%s %s has actor %q", e.Kind, e.Action, e.ActorID) // 系统事件：带操作人会被接入方当作提交人自己的操作跳过
+		}
 		if e.Kind == lingo.EventTicketConfirmRequired || e.Kind == lingo.EventTicketConfirmed || e.Kind == lingo.EventTicketDeployed {
 			got = append(got, string(e.Kind)+":"+string(e.Action))
 		}
