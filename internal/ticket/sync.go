@@ -50,6 +50,7 @@ type IssueUpdate struct {
 	// MarkerTicketID 是机器人创建的 Issue 正文中的工单标记；仅用于 opened 时补记关联，且须与工单所选仓库一致。
 	MarkerTicketID int64
 	Sender         string // 触发人 login
+	FromBot        bool   // 触发人是灵工机器人自己
 	DeliveryID     string
 	ReceivedAt     time.Time
 	Current        IssueState
@@ -329,6 +330,10 @@ func (s *Sync) transitIssue(t *Ticket, u IssueUpdate, ignoreNeedInfo bool) {
 			closeTicket(t)
 		}
 	case IssueReopened:
+		if u.FromBot && t.Status.fixed() {
+			// 灵工退回时自己重开 Issue 的回声，可能晚于之后的修复或后台补记（投递积压、重试）才处理：不撤销修复
+			break
+		}
 		if cur.State != "closed" && (t.Status == StatusClosed || t.Status.fixed()) {
 			reopenTicket(t)
 		}

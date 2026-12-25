@@ -184,6 +184,19 @@ func TestRecordFixReturnAndAutoConfirm(t *testing.T) {
 	if tk, err = l.RecordTicketFix(ctx, rita, id, fix); err != nil || tk.Confirmation.Status != lingo.ConfirmPending {
 		t.Fatalf("second round = %+v %v", tk, err)
 	}
+	// 机器人那次重开的 Webhook 此时才到（投递积压）：不撤销刚补记的上线
+	g.mu.Lock()
+	g.issues[0]["updated_at"] = time.Now().Add(time.Minute).Format(time.RFC3339)
+	g.mu.Unlock()
+	if w := deliver(l.WebhookHandler(), "late", "issues", `{"action":"reopened","issue":{"id":1000,"number":40},"repository":{"full_name":"demo/api"},
+		"sender":{"login":"lingo-bot"}}`, "s"); w.Code != 200 {
+		t.Fatalf("deliver: %d", w.Code)
+	}
+	waitProcessed(t, db, 1)
+	if tk, err = l.GetTicket(ctx, alice, id); err != nil || tk.Status != "deployed" || tk.Confirmation == nil || tk.Confirmation.Status != lingo.ConfirmPending {
+		t.Fatalf("after late bot reopen = %+v %v", tk, err)
+	}
+
 	// 新的 Run 启动即检查一次：先提醒，提醒满 1 天后才自动确认
 	age := func(q string) {
 		t.Helper()

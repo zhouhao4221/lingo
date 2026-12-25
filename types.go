@@ -364,7 +364,8 @@ type TicketFix struct {
 	// DeployedAt 是上线时间，仅 deployed 可填；为空取当前时间。
 	DeployedAt *time.Time `json:"deployed_at,omitempty"`
 	Basis      string     `json:"basis"` // 依据（如“研发在 Issue 评论已上线，PR gpcm#12、hcs#34”），必填，只记入审计
-	// SkipConfirm 为真时不请提交人确认，用于纠正历史工单。升级到支持确认的版本（迁移 0011）时已关闭或已上线的工单
+	// SkipConfirm 为真时不请提交人确认，用于纠正历史工单；工单已在待确认时一并取消（Confirmation 变为空，不再提醒与自动确认，
+	// 不发 ticket.confirmed），已确认完成的记录保留。升级到支持确认的版本（迁移 0011）时已关闭或已上线的工单
 	// 总是不发起，无需设置。
 	SkipConfirm bool `json:"skip_confirm,omitempty"`
 }

@@ -155,6 +155,22 @@ func TestProcessWebhooksOutcomes(t *testing.T) {
 	}
 }
 
+// reopened 要区分机器人自己重开与研发重开：机器人账号未知时推迟。
+func TestProcessWebhooksReopenedByBot(t *testing.T) {
+	const body = `{"action":"reopened","issue":{"id":1,"number":12,"state":"open"},"repository":{"full_name":"demo/api"},"sender":{"login":"lingo-bot"}}`
+	for bot, want := range map[string]string{"": "release", "Lingo-Bot": "complete", "other-bot": "complete"} {
+		q := &fakeQueue{got: map[int64]outcome{}, deliveries: []store.Delivery{delivery(1, gitea.EventIssues, webhook.IssueReopened, body, 0)}}
+		tk := &fakeTickets{}
+		newWorker(t, q, fakeGitea{}, tk, bot, nil).ProcessWebhooks(context.Background())
+		if q.got[1].how != want {
+			t.Errorf("bot %q: %+v", bot, q.got[1])
+		}
+		if want == "complete" && (len(tk.issues) != 1 || tk.issues[0].FromBot != (bot == "Lingo-Bot")) {
+			t.Errorf("bot %q: issues = %+v", bot, tk.issues)
+		}
+	}
+}
+
 func TestProcessWebhooksGiteaErrors(t *testing.T) {
 	for _, c := range []struct {
 		name     string

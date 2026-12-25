@@ -195,6 +195,82 @@ func TestReturnSurvivesClosedIssue(t *testing.T) {
 	}
 }
 
+// 退回 → 灵工重开 Issue → 后台补记上线 → 机器人那次重开的 Webhook 才到：不撤销补记；研发手动重开仍回到处理中。
+func TestLateBotReopenKeepsRecordedFix(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(pendingTicket(1, StatusDeployed))
+	s, _ := confirmService(t, m, true)
+	sy := newSync(t, m, t0.Add(time.Hour))
+	if _, err := s.Return(ctx, alice, 1, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IssueReopened(ctx, 1, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordFix(ctx, reviewer, 1, FixRecord{Status: StatusDeployed, PR: 9, Basis: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	m.events = nil
+	// 原因评论使 Issue 的更新时间晚于重开：不能靠乱序判断丢弃
+	reopened := IssueUpdate{Change: IssueReopened, Repo: "demo/api", Number: 60, FromBot: true, Current: IssueState{State: "open", UpdatedAt: t0.Add(2 * time.Minute)}}
+	if err := sy.ApplyIssue(ctx, reopened); err != nil {
+		t.Fatal(err)
+	}
+	if tk := m.tickets[1]; tk.Status != StatusDeployed || tk.ConfirmStatus != ConfirmPending || tk.FixedPR != 9 || tk.DeployedAt == nil || len(m.events) != 0 {
+		t.Fatalf("after late bot reopen: %+v events %v", tk, kinds(m.events))
+	}
+	reopened.FromBot, reopened.Current.UpdatedAt = false, t0.Add(3*time.Minute)
+	if err := sy.ApplyIssue(ctx, reopened); err != nil {
+		t.Fatal(err)
+	}
+	if tk := m.tickets[1]; tk.Status != StatusInProgress || tk.ConfirmStatus != ConfirmNone || tk.FixedPR != 0 || !slices.Equal(kinds(m.events), []string{"ticket.status"}) {
+		t.Errorf("after developer reopen: %+v events %v", tk, kinds(m.events))
+	}
+}
+
+// 机器人重开的 Webhook 先于任务结果处理：照常解除等待重开的标记。
+func TestBotReopenClearsReopening(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(pendingTicket(1, StatusDeployed))
+	s, _ := confirmService(t, m, true)
+	if _, err := s.Return(ctx, alice, 1, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := newSync(t, m, t0).ApplyIssue(ctx, IssueUpdate{Change: IssueReopened, Repo: "demo/api", Number: 60, FromBot: true,
+		Current: IssueState{State: "open", UpdatedAt: t0.Add(time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+	if tk := m.tickets[1]; tk.Status != StatusInProgress || tk.IssueReopening || tk.ConfirmStatus != ConfirmReturned {
+		t.Errorf("ticket = %+v", tk)
+	}
+}
+
+// 没有上线信号的项目 released 时已在待确认：补记上线带 SkipConfirm 时取消待确认，之后不提醒、不自动确认；已确认的记录保留。
+func TestRecordFixSkipConfirmCancelsPending(t *testing.T) {
+	ctx := context.Background()
+	for _, from := range []ConfirmStatus{ConfirmPending, ConfirmDone, ConfirmAutoDone} {
+		tk := pendingTicket(1, StatusReleased)
+		tk.ConfirmStatus = from
+		m := newMem(tk)
+		s, now := confirmService(t, m, false)
+		got, err := s.RecordFix(ctx, reviewer, 1, FixRecord{Status: StatusDeployed, Basis: "b", SkipConfirm: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := from
+		if from == ConfirmPending {
+			want = ConfirmNone
+		}
+		if got.Status != StatusDeployed || got.ConfirmStatus != want || (got.ConfirmSince == nil) != (want == ConfirmNone) || !got.ConfirmExempt {
+			t.Errorf("%s: ticket = %+v", from, got)
+		}
+		*now = t0.Add(30 * day)
+		if n, err := s.ProcessConfirmations(ctx, []string{"demo"}, 0); err != nil || n != 0 || !slices.Equal(kinds(m.events), []string{"ticket.deployed"}) {
+			t.Errorf("%s: processed %d %v, events %v", from, n, err, kinds(m.events))
+		}
+	}
+}
+
 func TestReopenInGiteaResetsConfirm(t *testing.T) {
 	tk := pendingTicket(1, StatusDeployed)
 	tk.ConfirmStatus, tk.ConfirmExempt = ConfirmDone, true

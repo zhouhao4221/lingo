@@ -21,7 +21,7 @@ type FixRecord struct {
 	Tag        string     // 修复版本，released 必填、deployed 可空；须是灵工已同步的正式版本
 	DeployedAt *time.Time // 上线时间，仅 deployed，为空取当前时间
 	Basis      string     // 依据，必填，写入审计，不对提交人展示
-	// SkipConfirm 为真时不发起提交人确认（历史工单）；升级前已关闭、已上线的工单不论取值都不发起。
+	// SkipConfirm 为真时不请提交人确认（历史工单），已在待确认的一并取消，已确认完成的记录保留；升级前已关闭、已上线的工单不论取值都不发起。
 	SkipConfirm bool
 }
 
@@ -103,6 +103,9 @@ func (s *Service) RecordFix(ctx context.Context, p auth.Principal, id int64, in 
 		}
 		if in.SkipConfirm {
 			t.ConfirmExempt = true
+			if !t.ConfirmStatus.Completed() {
+				t.clearConfirm() // 没有上线信号的项目在 released 时可能已进入待确认：不再提醒，也不自动确认
+			}
 		}
 		confirm := s.o.Confirm.Begin(t, now)
 		if err := tx.Update(ctx, t); err != nil {
@@ -110,7 +113,7 @@ func (s *Service) RecordFix(ctx context.Context, p auth.Principal, id int64, in 
 		}
 		if err := tx.AddHistory(ctx, History{TicketID: t.ID, ActorID: p.ID, Source: sourceOf(ctx), Kind: "ticket.fix_recorded",
 			Payload: map[string]any{"status": string(t.Status), "prev_status": string(prev), "note": in.Basis, "repo": t.FixedRepo,
-				"pr": t.FixedPR, "commit": t.FixedCommit, "release": in.Tag, "confirm": confirm}}); err != nil {
+				"pr": t.FixedPR, "commit": t.FixedCommit, "release": in.Tag, "confirm": confirm, "skip_confirm": in.SkipConfirm}}); err != nil {
 			return err
 		}
 		kind, body := notify.TicketStatus, ""
