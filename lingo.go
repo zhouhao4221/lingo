@@ -83,6 +83,10 @@ type Config struct {
 	// TriageRemindAfter 是待确认工单的提醒间隔：超过该时长未处理发出 triage.overdue，之后按同样间隔重复；
 	// 0 表示默认 24 小时，负数关闭提醒（接入方可用 ListTriage 的 PendingBefore 自行实现）。
 	TriageRemindAfter time.Duration
+	// AutoConfirmDays 是工单上线后提交人未确认时自动确认的天数（待办 #1314）：0 表示默认 7 天，负数关闭自动确认（一直等提交人
+	// 确认，也不发到期提醒）。到期前 1 天提醒一次（设为 1 天时提前 12 小时）。工单在 deployed 时进入待确认；项目的所有仓库都没有
+	// 声明上线信号（Repo.Deploy）时，发布正式版本（released）即进入待确认。修改后对已在待确认的工单同样生效。
+	AutoConfirmDays int
 	// MCPAllowedOrigins 是 MCPHandler 额外允许的浏览器来源（如 "https://app.example.com"）。默认只允许与请求 Host
 	// 同源的浏览器请求（防 DNS 重绑定）；前端与 MCP 不同源、或反向代理改写了 Host 时在此列出。非浏览器客户端不受影响。
 	MCPAllowedOrigins []string
@@ -193,10 +197,11 @@ func New(cfg Config) (*Lingo, error) {
 		NeedInfoLabel:        l.labelPrefix() + "/review/need-info",
 		RequiredPerspectives: l.requiredPerspectives,
 		AuthorizePerspective: l.authorizePerspective,
+		Confirm:              l.confirmPolicy(),
 	}); err != nil {
 		return nil, fmt.Errorf("lingo: %w", err)
 	}
-	if l.releases, err = release.New(release.Options{Store: l.store, Git: worker.Git{R: l.gitea}}); err != nil {
+	if l.releases, err = release.New(release.Options{Store: l.store, Git: worker.Git{R: l.gitea}, Confirm: l.confirmPolicy()}); err != nil {
 		return nil, fmt.Errorf("lingo: %w", err)
 	}
 	if l.worker, err = l.newWorker(); err != nil {
@@ -352,6 +357,35 @@ func (l *Lingo) overdueAfter() time.Duration {
 	return defaultRemindAfter
 }
 
+// defaultAutoConfirmDays 是 Config.AutoConfirmDays 为 0 时的自动确认天数。
+const defaultAutoConfirmDays = 7
+
+// confirmPolicy 是提交人确认的规则：自动确认时长与项目是否有上线信号。
+func (l *Lingo) confirmPolicy() ticket.ConfirmPolicy {
+	days := l.cfg.AutoConfirmDays
+	switch {
+	case days == 0:
+		days = defaultAutoConfirmDays
+	case days < 0:
+		days = 0
+	}
+	return ticket.ConfirmPolicy{AutoAfter: time.Duration(days) * 24 * time.Hour, HasDeploySignal: l.hasDeploySignal}
+}
+
+// hasDeploySignal 报告项目是否有仓库声明了上线信号；未声明的项目视为有（不在发布时发起确认）。
+func (l *Lingo) hasDeploySignal(projectKey string) bool {
+	p := l.project(projectKey)
+	if p == nil {
+		return true
+	}
+	for _, r := range p.Repos {
+		if r.Deploy.Workflow != "" || r.Deploy.StatusContext != "" || r.Deploy.Manual {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *Lingo) issueURL(repo string, n int64) string {
 	base := ""
 	if c := l.conn(); c != nil {
@@ -397,6 +431,7 @@ func (l *Lingo) newWorker() (*worker.Worker, error) {
 		FetchAttachment: l.fetchAttachment(),
 		RemindEvery:     l.remindEvery(),
 		RemindProjects:  l.projectKeys(),
+		Confirmer:       l.tickets,
 		Reconcile: worker.ReconcileOptions{Interval: l.reconcileInterval(), Repos: l.repoNames(), Cursors: l.store, Gitea: l.gitea,
 			Lock: func(ctx context.Context) (func(), bool, error) { return l.store.TryLock(ctx, reconcileLockKey) }},
 	}

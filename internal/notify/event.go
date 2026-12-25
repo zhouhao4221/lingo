@@ -13,6 +13,10 @@ const (
 	ReviewDecision Kind = "review.decision"
 	TicketReleased Kind = "ticket.released"
 	TicketDeployed Kind = "ticket.deployed"
+	// 提交人确认（待办 #1314）
+	TicketConfirmRequired Kind = "ticket.confirm_required"
+	TicketConfirmed       Kind = "ticket.confirmed"
+
 	TriageRequired Kind = "triage.required"
 	TriageOverdue  Kind = "triage.overdue"
 	TriageResolved Kind = "triage.resolved"

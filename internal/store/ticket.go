@@ -62,7 +62,8 @@ const ticketColumns = `t.id, t.project_id, p.key, COALESCE(t.repo_id, 0), COALES
 	t.user_account, t.user_position, t.user_role,
 	COALESCE(t.gitea_issue_number, 0), COALESCE(t.merged_into_ticket_id, 0), t.triage_since, t.created_at, t.updated_at,
 	t.gitea_updated_at, COALESCE(t.fixed_pr, 0), t.fixed_commit, t.milestone, t.due_date, t.deployed_at, COALESCE(rel.tag, ''),
-	COALESCE(t.fixed_release_id, 0), t.fixed_repo
+	COALESCE(t.fixed_release_id, 0), t.fixed_repo,
+	t.confirm_status, t.confirm_since, t.confirm_reminded_at, t.confirm_at, t.confirm_via, t.confirm_exempt, t.issue_reopening
 	FROM lingo_tickets t JOIN lingo_projects p ON p.id = t.project_id LEFT JOIN lingo_repos r ON r.id = t.repo_id
 	LEFT JOIN lingo_releases rel ON rel.id = t.fixed_release_id`
 
@@ -71,12 +72,13 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanTicket(row rowScanner) (*ticket.Ticket, error) {
 	var t ticket.Ticket
 	var fields, tctx []byte
-	var triage, updated, due, deployed sql.NullTime
+	var triage, updated, due, deployed, confirmSince, confirmReminded, confirmAt sql.NullTime
 	err := row.Scan(&t.ID, &t.ProjectID, &t.ProjectKey, &t.RepoID, &t.Repo, &t.Type, &t.Title, &t.TitleAuto,
 		&t.Body, &fields, &tctx, &t.Version, &t.Status, &t.UserID, &t.UserName, &t.UserEmail, &t.UserPerspective,
 		&t.UserAccount, &t.UserPosition, &t.UserRole,
 		&t.IssueNumber, &t.MergedInto, &triage, &t.CreatedAt, &t.UpdatedAt,
-		&updated, &t.FixedPR, &t.FixedCommit, &t.Milestone, &due, &deployed, &t.FixedTag, &t.FixedReleaseID, &t.FixedRepo)
+		&updated, &t.FixedPR, &t.FixedCommit, &t.Milestone, &due, &deployed, &t.FixedTag, &t.FixedReleaseID, &t.FixedRepo,
+		&t.ConfirmStatus, &confirmSince, &confirmReminded, &confirmAt, &t.ConfirmVia, &t.ConfirmExempt, &t.IssueReopening)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ticket.ErrNotFound
 	}
@@ -90,6 +92,7 @@ func scanTicket(row rowScanner) (*ticket.Ticket, error) {
 		return nil, fmt.Errorf("store: ticket %d context: %w", t.ID, err)
 	}
 	t.TriageSince, t.DueDate, t.DeployedAt = timePtr(triage), timePtr(due), timePtr(deployed)
+	t.ConfirmSince, t.ConfirmRemindedAt, t.ConfirmAt = timePtr(confirmSince), timePtr(confirmReminded), timePtr(confirmAt)
 	if updated.Valid {
 		t.GiteaUpdatedAt = updated.Time
 	}
@@ -156,11 +159,13 @@ func (x *ticketTx) Update(ctx context.Context, t *ticket.Ticket) error {
 	err := x.tx.QueryRowContext(ctx, `
 		UPDATE lingo_tickets SET status = $2, gitea_issue_number = $3, gitea_updated_at = $4, fixed_pr = $5, fixed_commit = $6,
 		    milestone = $7, due_date = $8, repo_id = $9, type = $10, title = $11, title_auto = $17, merged_into_ticket_id = $12,
-		    triage_since = $13, fixed_release_id = $14, deployed_at = $15, fixed_repo = lower($16), updated_at = now()
+		    triage_since = $13, fixed_release_id = $14, deployed_at = $15, fixed_repo = lower($16), confirm_status = $18, confirm_since = $19,
+		    confirm_reminded_at = $20, confirm_at = $21, confirm_via = $22, confirm_exempt = $23, issue_reopening = $24, updated_at = now()
 		WHERE id = $1 RETURNING updated_at`,
 		t.ID, string(t.Status), nullInt64(t.IssueNumber), updated, nullInt64(t.FixedPR), t.FixedCommit, t.Milestone, nullTime(t.DueDate),
 		nullInt64(t.RepoID), t.Type, t.Title, nullInt64(t.MergedInto), nullTime(t.TriageSince), nullInt64(t.FixedReleaseID),
-		nullTime(t.DeployedAt), t.FixedRepo, t.TitleAuto).Scan(&t.UpdatedAt)
+		nullTime(t.DeployedAt), t.FixedRepo, t.TitleAuto, string(t.ConfirmStatus), nullTime(t.ConfirmSince), nullTime(t.ConfirmRemindedAt),
+		nullTime(t.ConfirmAt), t.ConfirmVia, t.ConfirmExempt, t.IssueReopening).Scan(&t.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("store: update ticket %d: %w", t.ID, err)
 	}
@@ -502,7 +507,8 @@ type eventPayload struct {
 	Perspectives []string `json:"perspectives,omitempty"`
 }
 
-// mergedFanout 是转发给被合并工单提交人的事件类型：目标工单的对外进展（不含后台事件与提交回执）。
+// mergedFanout 是转发给被合并工单提交人的事件类型：目标工单的对外进展（不含后台事件与提交回执；ticket.confirm_* 只给主工单
+// 提交人，由其确认）。
 var mergedFanout = map[notify.Kind]bool{notify.TicketStatus: true, notify.TicketComment: true, notify.TicketSchedule: true,
 	notify.TicketReleased: true, notify.TicketDeployed: true}
 

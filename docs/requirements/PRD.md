@@ -28,6 +28,7 @@
 | v1.33 | 2026-11-25 | haiqing | REQ-008 业务数据 Tool（只读）：3.2.0.5 注册校验、三种入口、超时并发熔断、审计先行与可见范围；数据模型新增 lingo_data_requests（0007） |
 | v1.34 | 2026-11-26 | haiqing | REQ-009 知识问答图片提问（待评审）：提问可附带最多 4 张 PNG / JPEG / WebP（沿用 Attachment、不带 URL、允许只发图），经 FetchAttachment（Purpose=question）以提问人身份读取并校验后按 OpenAI 兼容多模态格式发给回答模型；模型连接声明图片能力，不支持时明确报错；迁移 0008 为问答消息加 attachments 列 |
 | v1.38 | 2026-11-27 | haiqing | 模型内容策略（REQ-012，待办 #793）：新增显式启用的 `Config.ModelContent = ModelContentMarked`，模型准入与用户可见（ReplyMode）分开：external 问答与自动抽取只用 ReplyMarked 范围内的评论（按同步时原始标记判定，未判定的不准入），问答检索、知识向量、历史与回答候选只用来源可信的内容；新增 `ReextractTicketKnowledge`（REST `POST /tickets/{id}/knowledge/reextract`，reviewer / admin，手动按新规则重新抽取来源未知的旧知识为新候选）与 `KnowledgeEntry.ModelInput`；迁移 0009 只加可空来源列并拆分抽取候选唯一索引，不回填；默认不启用，既有行为不变；回退到 v0.11.0 须先保证不扩大模型输入（见 v0.12.0 版本说明）；合并后随 v0.12.0 发布 |
+| v1.40 | 2026-12-25 | haiqing | 工单完结流程（REQ-014，待办 #1314）：工单上线后由提交人确认（`ConfirmTicket` / `ReturnTicket`，默认 7 天自动确认、到期前提醒一次，`Config.AutoConfirmDays`），确认状态独立于工单主状态，不新增主状态；后台补记修复 / 标记已上线（`RecordTicketFix`）；新增事件 `ticket.confirm_required`、`ticket.confirmed`；`DeploySignal.Manual`；迁移 0011；历史工单不发起确认 |
 | v1.39 | 2026-12-11 | haiqing | 统一三类 Gitea 工单模板（REQ-013，待办 #1040）：弹窗表单（`TicketTypes`）、模型整理与 Issue 正文共用灵工内置的一处模板（需求：业务场景 / 期望结果 / 验收标准；问题：业务场景 / 实际表现 / 正常结果；咨询：业务场景 / 具体疑问 / 已知情况选填），不再读取仓库 Issue 模板（`Repo.Templates` 废弃）；Issue 首段公开原始提出人姓名、业务账号（新增 `User.Account`）、岗位（新增 `User.Position`，缺失写“未登记”），取自 `Authenticate`，不写手机号邮箱、不以机器人或确认人代替，姓名与业务账号缺一不可转出；必填段落缺失写“待确认”、空洞视角不显示，技术上下文、确认人与原话折叠；3.2.0.6 脱敏规则相应修改；迁移 0010（提出人快照列）；含联系方式的账号不落库、同事不可见账号、旧单由原提交人补录；三份 Gitea Issue 表单 YAML 由同一定义导出；合并后随 v0.13.0 发布 |
 | v1.37 | 2026-11-27 | haiqing | 反馈管理列表增补（REQ-010，待办 #789）：`ListTickets` / `GET /tickets` 新增 `Sort=triage_since`（只含当前待确认，按实际进入待确认的时间 `triage_since` 从早到晚、同一时间按 ID，`(triage_since, id)` 不透明游标 `next_cursor`）与 `SubmitterName` / `submitter`（提交人姓名快照子串匹配）；默认排序与可见范围不变，无迁移 |
 | v1.36 | 2026-11-27 | haiqing | 历史评论重新同步（REQ-011）：新增 `ResyncTicketComments`（REST `POST /tickets/{id}/comments/resync`，reviewer / admin，限 `User.Projects`），按当前 ReplyMode 重读工单主 Issue 的全部评论，与 Webhook / 对账同一套处理（机器人过滤、去重、编辑、已删除不恢复），默认不通知、幂等；用于切换 ReplyAll 后回补此前存为内部的评论；无迁移 |
@@ -245,6 +246,8 @@ flowchart LR
 | `add_perspective` / `list_perspectives` | 以调用者视角追加需求补充 / 查询按视角分组的补充与缺失视角（见 3.2.2.1，名称暂定） | 两侧 |
 | `list_events` | 按 ID 增量拉取进展事件 | 两侧 |
 | `list_triage` / `forward_ticket` / `answer_ticket` / `merge_ticket` / `reject_ticket` | 后台确认（reviewer / admin） | 研发负责人 |
+| `confirm_ticket` / `return_ticket` | 上线后确认完成 / 反馈还有问题（仅提交人本人，见 REQ-014） | 提交人 |
+| `record_ticket_fix` | 补记修复或标记已上线，依据必填（reviewer / admin，见 REQ-014） | 研发负责人 |
 | `reject_forwarded_ticket` / `get_issue_close` / `retry_issue_close` | 驳回已转研发工单、关闭关联 Issue 的进度与重试（reviewer / admin，见 3.2.2.2） | 研发负责人 |
 | `list_releases` / `get_release` | 版本记录、关联工单与上线记录 | 两侧 |
 | `ask` / `list_conversations` / `list_conversation_messages` | 以自然语言询问工单进展与发版（首期，见 REQ-003）；会话列表与历史 | 两侧 |
@@ -375,8 +378,8 @@ flowchart LR
 - 上线识别（Gitea 无 Deployment API），按仓库配置 `Repo.Deploy`，任一信号命中即视为该版本上线：
   - Gitea Actions（需 Gitea ≥ 1.25）：`workflow_run` 事件 `completed` 且 `conclusion=success`，工作流文件名匹配 `Deploy.Workflow`，以 run 的 `head_sha` / tag 对应版本；补偿用 `GET /actions/runs`
   - 提交状态：外部 CI/CD 调用 `POST /statuses/{sha}`，`context` 等于 `Deploy.StatusContext`（如 `deploy/production`）且 `state=success`，灵工经 `status` 事件识别
-  - 接入方调用 `l.MarkDeployed(ctx, repo, tag, env)`（始终可用的兜底）
-- 研发约定：PR 正文写 `Fixes owner/repo#N`（Gitea 关闭关键词，PR 合并后自动关闭 Issue）
+  - 接入方调用 `l.MarkDeployed(ctx, repo, tag, env)`（始终可用的兜底）；只用这种方式的仓库声明 `Deploy.Manual`，灵工据此知道项目有上线信号
+- 研发约定：PR 正文写 `Fixes owner/repo#N`（Gitea 关闭关键词，PR 合并后自动关闭 Issue），写全仓库名，跨仓库修复同样适用；每个项目配置上线信号；不要只评论“已上线”后手动关闭 Issue。漏写或手动关单时由后台 `RecordTicketFix` 补记（REQ-014）
 - 提交 Bug 时可填写当前使用版本（Go 方法 / HTTP 接口 / MCP 参数 `version`），问答 Agent 据此判断问题是否已在更新版本修复，并提示升级
 - 版本记录按仓库保存、按项目汇总：按项目查询时按时间合并前后端各仓库的发布；问答时引用所选项目下的版本记录并注明仓库
 - 项目是否需要统一的产品版本号（映射到各仓库的版本组合）：待定
@@ -534,6 +537,7 @@ go l.Run(ctx)
 | `Tools` | 业务数据工具，代用户取数（见 3.2.0.5） |
 | `FetchAttachment` | 可选：读取附件内容，转出时上传为 Gitea 附件；未配置时只把附件地址写进 Issue（见 3.2.1.1） |
 | `TriageRemindAfter` | 待确认工单的提醒间隔，默认 24 小时；负数关闭提醒（见 3.2.1.2） |
+| `AutoConfirmDays` | 上线后提交人未确认时自动确认的天数，默认 7；负数关闭自动确认（见 REQ-014） |
 | `Project.AutoForward` | 按工单类型的自动转出默认值，未配置为手动确认（见 3.2.1.2） |
 
 **业务规则**：
@@ -640,6 +644,8 @@ flowchart LR
 | `POST /tickets/{id}/merge` | 合并到 `target_ticket_id` |
 | `POST /tickets/{id}/reject` | 驳回，必须带 `reason` |
 | `POST /tickets/{id}/reject-forwarded` | 驳回已转研发工单，必须带 `reason`（见 3.2.2.2） |
+| `POST /tickets/{id}/confirm`、`POST /tickets/{id}/return` | 提交人确认完成 / 反馈还有问题（必须带 `reason`，见 REQ-014） |
+| `POST /tickets/{id}/fix` | 补记修复 / 标记已上线（`reviewer` / `admin`），必须带 `status`、`basis`（见 REQ-014） |
 | `GET /tickets/{id}/issue-close`、`POST /tickets/{id}/issue-close/retry` | 驳回后关闭关联 Issue 的进度、失败后重试 |
 | `GET / PUT /settings/auto-forward` | 查看 / 修改自动转出开关（修改仅 `admin`） |
 
@@ -719,6 +725,8 @@ flowchart LR
 | `deployed` | 已上线 | 见 3.2.0.4 上线识别 |
 | `closed` | 关闭未修复（已答复 / 不修复 / 重复） | `issues` closed 且无已合并的修复 PR |
 | `abnormal` | Issue 被删除或仓库不可访问 | `issues` deleted；API 返回 404（已关闭工单保持 `closed`，不转 `abnormal`） |
+
+上线后的提交人确认（待确认 / 已确认 / 自动确认 / 退回）是独立于上表的确认状态，不新增主状态，见 REQ-014。
 
 `issues` reopened 时回到 `in_progress`、清除已记录的修复 PR 与提交并通知提交人；`issue_milestone` milestoned 时记录计划版本与截止日期，经 `ticket.scheduled` 通知提交人。
 
@@ -828,6 +836,8 @@ flowchart LR
 | `review.decision` | 需求评审结论 | 通知提交人 |
 | `ticket.released` | 修复版本已发布 | 通知提交人 |
 | `ticket.deployed` | 修复版本已上线 | 通知提交人 |
+| `ticket.confirm_required` | 上线后待提交人确认；自动确认到期前再发一次（`Action`：remind） | 提醒提交人“确认完成”或“还有问题” |
+| `ticket.confirmed` | 确认完成（`Action`：confirm / auto） | 消除待确认提醒 |
 | `ticket.perspective_added` | 需求新增一段视角补充（`Body` 为视角） | 提醒关注该需求的人 |
 | `ticket.perspective_missing` | 需求转出时缺少必填视角（`Body` 为缺失视角） | 提醒相应视角的人补充 |
 
@@ -1057,6 +1067,7 @@ flowchart LR
 | `l.AddPerspective` / `l.ListPerspectives` | Go | 需求视角补充的追加与查询（见 3.2.2.1，名称暂定） |
 | `l.GetTicket` / `l.ListTriage` / `l.TriageSummary` / `l.ListEvents` | Go | 查询工单、待确认列表、待确认统计、变更流（均接收 `lingo.User` 做数据隔离） |
 | 反馈与确认接口 | REST | 见 3.2.1.1、3.2.1.2、3.2.2.1（`/tickets/{id}/perspectives`、`/ticket-types`、`/tickets`、`/triage`、`/triage/summary`、`/events`、`/settings/auto-forward` 等） |
+| `l.ConfirmTicket` / `l.ReturnTicket` / `l.RecordTicketFix` | Go | 提交人确认完成 / 反馈还有问题；后台补记修复或标记已上线（见 REQ-014） |
 | `l.MarkDeployed(ctx, repo, tag, env)` | Go | 接入方部署完成后告知灵工某仓库版本已上线（`repo` 为 `owner/name`） |
 | `l.Handler()`（示例挂载 `/lingo/`） | - | REST JSON：提问、工单、评审、知识库、版本，路径待设计 |
 | `l.MCPHandler()`（示例挂载 `/mcp`） | POST/GET | MCP Server（Streamable HTTP），工具见 3.2.0.1、3.2.0.4；提问 / 工单接口支持 `project`、`repo`、`version` 参数 |

@@ -300,13 +300,17 @@ func withV0130Changes(t *testing.T, golden string) string {
 
 const toolsListReq = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 
+// v0140Tools 是 REQ-014 新增的工具名（JSON 字面量）。
+var v0140Tools = map[string]bool{`"confirm_ticket"`: true, `"return_ticket"`: true, `"record_ticket_fix"`: true}
+
 // sameToolsAsV080 报告 tools/list 与 v0.8.0 的快照一致：除 ask 外逐字节相同（顺序、描述、参数）；ask 只多了 REQ-009 的
 // 图片参数（attachments，question 不再是 schema 必填），其余参数不变。v0.13.0（REQ-013）有意修改了 list_ticket_types、
 // create_ticket 的描述与 create_ticket 的 content / fields 参数说明（统一工单模板），新文案见 testdata/mcp_tools_v0.13.0_changed.json，
-// 比较前用它替换快照中的这两个工具，其余仍须与 v0.8.0 一致。
+// 比较前用它替换快照中的这两个工具，其余仍须与 v0.8.0 一致。REQ-014 新增的三个工具（v0140Tools）须都存在，比较时去掉。
 func sameToolsAsV080(t *testing.T, got, golden string) bool {
 	t.Helper()
 	golden = withV0130Changes(t, golden)
+	added := 0
 	type tool = map[string]json.RawMessage
 	split := func(s string) (rest string, ask tool) {
 		var resp struct {
@@ -321,6 +325,10 @@ func sameToolsAsV080(t *testing.T, got, golden string) bool {
 		}
 		var others []tool
 		for _, x := range resp.Result.Tools {
+			if v0140Tools[string(x["name"])] {
+				added++
+				continue
+			}
 			if string(x["name"]) == `"ask"` {
 				ask = x
 				continue
@@ -331,6 +339,9 @@ func sameToolsAsV080(t *testing.T, got, golden string) bool {
 		return string(b), ask
 	}
 	gotRest, gotAsk := split(got)
+	if added != len(v0140Tools) {
+		return false
+	}
 	wantRest, wantAsk := split(golden)
 	if gotRest != wantRest || gotAsk == nil || wantAsk == nil {
 		return false

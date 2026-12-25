@@ -142,6 +142,39 @@ func (m *memStore) LockOverdue(_ context.Context, _ Scope, before time.Time, lim
 	return out, nil
 }
 
+func (m *memStore) LockConfirmDue(_ context.Context, _ Scope, remindDue, confirmDue, remindedBefore time.Time, limit int) ([]*Ticket, error) {
+	var out []*Ticket
+	for id := int64(1); id <= int64(len(m.tickets)); id++ {
+		t, ok := m.tickets[id]
+		if !ok || t.ConfirmStatus != ConfirmPending || !t.Status.confirmable() || len(out) == limit {
+			continue
+		}
+		if r := t.ConfirmRemindedAt; (r == nil && !t.ConfirmSince.After(remindDue)) ||
+			(r != nil && !r.After(remindedBefore) && !t.ConfirmSince.After(confirmDue)) {
+			c := *t
+			out = append(out, &c)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) MarkConfirmReminded(_ context.Context, id int64, at time.Time) error {
+	m.tickets[id].ConfirmRemindedAt = &at
+	return nil
+}
+
+func (m *memStore) ReleaseByTag(_ context.Context, repoID int64, tag string) (int64, bool, error) {
+	switch {
+	case repoID == 11 && tag == "v2.0.0", repoID == 10 && tag == "v1.0.0":
+		return 100 + repoID, false, nil
+	case tag == "v2.0.0-rc.1":
+		return 200, true, nil
+	}
+	return 0, false, ErrNotFound
+}
+
+func (m *memStore) LinkTicket(context.Context, int64, int64, string) error { return nil }
+
 func (m *memStore) MarkReminded(_ context.Context, id int64, at time.Time) error {
 	m.reminded[id] = at
 	return nil

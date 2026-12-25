@@ -103,6 +103,9 @@ type DeploySignal struct {
 	Workflow      string // Gitea Actions 工作流文件名（如 "deploy-prod.yml"），运行成功即上线；需 Gitea ≥ 1.25
 	StatusContext string // 提交状态 context（如 "deploy/production"），state=success 即上线
 	Env           string // 环境名，记入上线记录；默认 "production"
+	// Manual 声明该仓库由接入方调用 MarkDeployed 告知上线：不影响 MarkDeployed 本身，只让灵工知道项目有上线信号，
+	// 工单发布正式版本后等上线才请提交人确认（见 Config.AutoConfirmDays）。
+	Manual bool
 }
 
 // ReplyMode 决定 Gitea 中哪些评论转给提交人。
@@ -249,6 +252,13 @@ const (
 	EventReviewDecision  EventKind = "review.decision"
 	EventTicketReleased  EventKind = "ticket.released" // 修复版本已发布
 	EventTicketDeployed  EventKind = "ticket.deployed" // 修复版本已上线
+	// EventTicketConfirmRequired 表示工单已上线，待提交人确认（待办 #1314）：UserID 为提交人，接入方据此提醒其“确认完成”
+	// （ConfirmTicket）或反馈“还有问题”（ReturnTicket）。紧跟在 ticket.deployed（没有上线信号的项目为 ticket.released）之后；
+	// 自动确认到期前再发一次提醒，此时 Action 为 ConfirmActionRemind。不转给被合并工单的提交人。
+	EventTicketConfirmRequired EventKind = "ticket.confirm_required"
+	// EventTicketConfirmed 表示工单确认完成：Action 为 ConfirmActionConfirm（提交人确认）或 ConfirmActionAuto（到期自动确认）。
+	// 工单状态不变（仍为 deployed / released）。
+	EventTicketConfirmed EventKind = "ticket.confirmed"
 	// EventTriageRequired 表示工单待后台人员确认转出；UserID 仍为提交人，由接入方决定通知哪些后台人员。
 	EventTriageRequired EventKind = "triage.required"
 	EventTriageOverdue  EventKind = "triage.overdue"  // 待确认超过 Config.TriageRemindAfter 未处理，按该间隔重复提醒
@@ -270,6 +280,13 @@ const (
 	TriageReject  TriageAction = "reject"  // 驳回
 )
 
+// 提交人确认事件的 Event.Action。
+const (
+	ConfirmActionRemind  TriageAction = "remind"  // ticket.confirm_required：自动确认到期前的提醒（首次通知时为空）
+	ConfirmActionConfirm TriageAction = "confirm" // ticket.confirmed：提交人确认
+	ConfirmActionAuto    TriageAction = "auto"    // ticket.confirmed：到期自动确认
+)
+
 // Event 是回传给接入方的工单进展；Notifier 推送与 ListEvents 变更流共用。
 // 投递为至少一次，接入方按 ID 去重。
 type Event struct {
@@ -282,7 +299,7 @@ type Event struct {
 	Title      string       `json:"title,omitempty"`
 	Status     string       `json:"status,omitempty"`
 	PrevStatus string       `json:"prev_status,omitempty"` // 状态变化前的状态，非状态类事件为空
-	Action     TriageAction `json:"action,omitempty"`      // 仅 triage.resolved
+	Action     TriageAction `json:"action,omitempty"`      // triage.resolved 与 ticket.confirm_required / ticket.confirmed（ConfirmAction*）
 	UserID     string       `json:"user_id,omitempty"`     // 提交人（接入方用户 ID）
 	ActorID    string       `json:"actor_id,omitempty"`    // 触发人（接入方用户 ID）；系统或 Gitea 触发为空
 	Body       string       `json:"body,omitempty"`
@@ -313,6 +330,43 @@ type Ticket struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 	TriageSince  *time.Time `json:"triage_since,omitempty"` // 进入待确认的时间，非待确认为空
 	Mine         bool       `json:"mine"`                   // 是否调用者本人提交（同事的工单为 false，见 Config.TicketAudience）
+	// Confirmation 是提交人确认的情况（待办 #1314），与 Status 相互独立；为空表示不需要确认（尚未上线，或历史工单）。
+	Confirmation *TicketConfirmation `json:"confirmation,omitempty"`
+}
+
+// ConfirmStatus 是提交人确认状态。
+type ConfirmStatus string
+
+const (
+	ConfirmPending       ConfirmStatus = "pending"        // 待提交人确认
+	ConfirmConfirmed     ConfirmStatus = "confirmed"      // 提交人已确认完成
+	ConfirmAutoConfirmed ConfirmStatus = "auto_confirmed" // 到期未确认，自动完成
+	ConfirmReturned      ConfirmStatus = "returned"       // 提交人反馈仍有问题，工单已回到处理中；再次上线后重新变为 pending
+)
+
+// TicketConfirmation 是工单上线后由提交人确认的情况。
+type TicketConfirmation struct {
+	Status     ConfirmStatus `json:"status"`
+	Since      *time.Time    `json:"since,omitempty"`       // 进入待确认的时间
+	DueAt      *time.Time    `json:"due_at,omitempty"`      // 预计自动确认的时间；仅 pending 且未关闭自动确认时有值
+	ResolvedAt *time.Time    `json:"resolved_at,omitempty"` // 确认、自动确认或退回的时间
+	Via        string        `json:"via,omitempty"`         // 方式：api | mcp | go（提交人操作的入口）| auto（自动确认）
+}
+
+// TicketFix 是 RecordTicketFix 的内容（REST POST /tickets/{id}/fix 同名字段）。
+type TicketFix struct {
+	Status string `json:"status"` // fixed（已修复待发版）| released（已随版本发布）| deployed（已上线）
+	// Repo 是修复（PR、提交、版本）所在仓库 "owner/name"，须属于工单所在项目，跨仓库修复时填写；为空沿用已记录的修复仓库或工单仓库。
+	Repo   string `json:"repo,omitempty"`
+	PR     int64  `json:"pr,omitempty"`     // 修复 PR 编号
+	Commit string `json:"commit,omitempty"` // 修复提交；记为 fixed 时填写，后续发版与上线才能按提交自动识别
+	Tag    string `json:"tag,omitempty"`    // 修复版本：released 必填，deployed 可选；须是灵工已同步的正式版本
+	// DeployedAt 是上线时间，仅 deployed 可填；为空取当前时间。
+	DeployedAt *time.Time `json:"deployed_at,omitempty"`
+	Basis      string     `json:"basis"` // 依据（如“研发在 Issue 评论已上线，PR gpcm#12、hcs#34”），必填，只记入审计
+	// SkipConfirm 为真时不请提交人确认，用于纠正历史工单。升级到支持确认的版本（迁移 0011）时已关闭或已上线的工单
+	// 总是不发起，无需设置。
+	SkipConfirm bool `json:"skip_confirm,omitempty"`
 }
 
 // TicketAudience 是 Config.TicketAudience 的返回：external 用户额外可见哪些提交人的工单（REQ-004）。

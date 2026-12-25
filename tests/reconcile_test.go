@@ -58,13 +58,14 @@ func TestReconcileRecoversMissedWebhooks(t *testing.T) {
 	}
 	id := seedTicketSynced(t, db)
 	runLingo(t, l)
-	evs := rec.waitFor(t, 3)
+	evs := rec.waitFor(t, 4)
 	var kinds []string
 	for _, e := range evs {
 		kinds = append(kinds, string(e.Kind)+":"+e.Status)
 	}
-	// PR 合并 → fixed；Issue 已关闭（修复已记录，保持 fixed）；对外评论 → ticket.comment；版本 → released
-	if got := strings.Join(kinds, ","); got != "ticket.status:fixed,ticket.comment:fixed,ticket.released:released" {
+	// PR 合并 → fixed；Issue 已关闭（修复已记录，保持 fixed）；对外评论 → ticket.comment；版本 → released；
+	// 项目没有声明上线信号 → 发布后即待提交人确认（待办 #1314）
+	if got := strings.Join(kinds, ","); got != "ticket.status:fixed,ticket.comment:fixed,ticket.released:released,ticket.confirm_required:released" {
 		t.Errorf("events = %s", got)
 	}
 	waitFor(t, func() bool {
@@ -73,7 +74,7 @@ func TestReconcileRecoversMissedWebhooks(t *testing.T) {
 		return n == 4
 	})
 	time.Sleep(2500 * time.Millisecond) // 再对账几轮
-	if got := rec.waitFor(t, 3); len(got) != 3 {
+	if got := rec.waitFor(t, 4); len(got) != 4 {
 		t.Errorf("repeated reconcile produced extra events: %d", len(got))
 	}
 	rows, _ := db.Query("SELECT kind FROM lingo_ticket_events WHERE ticket_id = $1 ORDER BY id", id)
@@ -84,7 +85,7 @@ func TestReconcileRecoversMissedWebhooks(t *testing.T) {
 		hk = append(hk, k)
 	}
 	rows.Close()
-	if strings.Join(hk, ",") != "pull.merged,issue.synced,comment.edited,comment.edited,ticket.released" {
+	if strings.Join(hk, ",") != "pull.merged,issue.synced,comment.edited,comment.edited,ticket.released,ticket.confirm_required" {
 		t.Errorf("ticket_events = %v (want no duplicates from repeated runs)", hk)
 	}
 	var comments int

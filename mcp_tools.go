@@ -18,7 +18,7 @@ import (
 // 工具：list_projects、list_ticket_types、create_ticket、get_ticket、list_my_tickets、reply_ticket、add_perspective、
 // list_perspectives、list_events、
 // list_triage、forward_ticket、answer_ticket、merge_ticket、reject_ticket、reject_forwarded_ticket、get_issue_close、
-// retry_issue_close、list_releases、get_release、get_llm_usage、list_visible_tickets；
+// retry_issue_close、confirm_ticket、return_ticket、record_ticket_fix、list_releases、get_release、get_llm_usage、list_visible_tickets；
 // 知识问答：ask、list_conversations、list_conversation_messages、confirm_action、cancel_action、rate_message；知识库：search_knowledge。
 // 另列出调用者可调用的业务数据工具（Config.Tools，按 User.Scopes 过滤，REQ-008）：看不到的工具按不存在处理，规则同 CallTool。
 func (l *Lingo) MCPHandler() http.Handler { return l.mcp }
@@ -27,6 +27,7 @@ const mcpInstructions = `灵工（lingo）连接用户与研发：用户提交�
 进展回传给提交人。研发 Agent 可用 get_ticket 读取工单上下文（含提交人的补充与附件列表），用 reply_ticket 回复提交人
 （会同步到 Issue，并通知提交人）。需求工单可按调用者视角（使用者 / 业务方 / 专家 / 决策者）用 add_perspective 追加补充、
 list_perspectives 查看分层补充与缺失的必填视角。用 ask 以自然语言询问工单进展与发版情况（会话只有本人可见）；
+工单上线后由提交人确认：confirmation.status 为 pending 时，提交人用 confirm_ticket 确认完成，或用 return_ticket 说明还有什么问题。
 要求留言时 ask 返回待确认操作，经用户同意后用 confirm_action 执行。所有数据按调用者身份隔离。`
 
 // replyModeNote 说明 Gitea 评论是否会转给提交人，随 GiteaConfig.ReplyMode 变化。
@@ -369,6 +370,40 @@ func (l *Lingo) mcpTools() []mcp.Tool {
 					return nil, err
 				}
 				return l.RetryTicketIssueClose(ctx, u, a.ID)
+			}),
+		tool("confirm_ticket", "提交人确认自己的工单已完成（confirmation.status 为 pending 时）。只在用户明确表示问题已解决后调用。",
+			`{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}`,
+			func(ctx context.Context, u User, a struct{ ID int64 }) (any, error) {
+				if err := requireID(a.ID); err != nil {
+					return nil, err
+				}
+				return l.ConfirmTicket(ctx, u, a.ID)
+			}),
+		tool("return_ticket", "提交人反馈自己的工单上线后还有问题（confirmation.status 为 pending 时）：工单回到处理中并重开 Issue，reason 为用户说明的原因，会发到 Issue。",
+			`{"type":"object","required":["id","reason"],"properties":{"id":{"type":"integer"},"reason":{"type":"string"}}}`,
+			func(ctx context.Context, u User, a struct {
+				ID     int64
+				Reason string
+			}) (any, error) {
+				if err := requireID(a.ID); err != nil {
+					return nil, err
+				}
+				return l.ReturnTicket(ctx, u, a.ID, a.Reason)
+			}),
+		tool("record_ticket_fix", "补记修复或标记已上线（reviewer / admin）：PR 没写关闭关键词、跨仓库修复或手动关闭 Issue 时，把处理中或已关闭的工单记为 fixed / released / deployed。basis 为依据，必填；released 必须带 tag。纠正历史工单时 skip_confirm 传 true，不通知提交人确认。",
+			`{"type":"object","required":["id","status","basis"],"properties":{"id":{"type":"integer"},
+				"status":{"type":"string","enum":["fixed","released","deployed"]},
+				"repo":{"type":"string","description":"修复所在仓库 owner/name，缺省为工单仓库"},"pr":{"type":"integer"},"commit":{"type":"string"},
+				"tag":{"type":"string","description":"已同步的正式版本"},"deployed_at":{"type":"string","format":"date-time"},
+				"basis":{"type":"string"},"skip_confirm":{"type":"boolean"}}}`,
+			func(ctx context.Context, u User, a struct {
+				ID int64
+				TicketFix
+			}) (any, error) {
+				if err := requireID(a.ID); err != nil {
+					return nil, err
+				}
+				return l.RecordTicketFix(ctx, u, a.ID, a.TicketFix)
 			}),
 		tool("list_releases", "列出项目（或其下某仓库）的版本记录，新的在前；before 为上一页最后一条的 id。",
 			`{"type":"object","properties":{"project":{"type":"string"},"repo":{"type":"string"},"before":{"type":"integer"},"limit":{"type":"integer"}}}`,
