@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -28,7 +29,17 @@ func (s *Store) ClaimNotifications(ctx context.Context, limit int, lease time.Du
 	if lease <= 0 {
 		lease = DefaultLease
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	payloads := map[int64][]byte{}
+	c, err := claim(ctx, s, outboxClaims, func(rows *sql.Rows) (n Notification, id int64, until time.Time, err error) {
+		var kind string
+		var payload []byte
+		e := &n.Event
+		err = rows.Scan(&n.OutboxID, &n.Attempts, &n.Failures, &until, &e.ID, &kind, &e.At, &e.ProjectID, &e.ProjectKey, &e.TicketID,
+			&e.Status, &e.PrevStatus, &e.Action, &e.UserID, &e.ActorID, &payload)
+		e.Kind = notify.Kind(kind)
+		payloads[n.OutboxID] = payload
+		return n, n.OutboxID, until, err
+	}, `
 		WITH claimed AS (
 		    UPDATE lingo_outbox o
 		    SET locked_until = now() + make_interval(secs => $2), attempts = o.attempts + 1, updated_at = now()
@@ -43,35 +54,22 @@ func (s *Store) ClaimNotifications(ctx context.Context, limit int, lease time.Du
 		        ORDER BY c.id
 		        LIMIT $1
 		        FOR UPDATE OF c SKIP LOCKED)
-		    RETURNING o.id, o.attempts, o.failures, o.event_id)
-		SELECT c.id, c.attempts, c.failures, e.id, e.kind, e.created_at, COALESCE(e.project_id, 0), COALESCE(p.key, ''),
+		    RETURNING o.id, o.attempts, o.failures, o.locked_until, o.event_id)
+		SELECT c.id, c.attempts, c.failures, c.locked_until, e.id, e.kind, e.created_at, COALESCE(e.project_id, 0), COALESCE(p.key, ''),
 		       COALESCE(e.ticket_id, 0), e.status, e.prev_status, e.action, e.user_id, e.actor_id, e.payload
 		FROM claimed c JOIN lingo_events e ON e.id = c.event_id LEFT JOIN lingo_projects p ON p.id = e.project_id`,
 		limit, lease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("store: claim notifications: %w", err)
 	}
-	defer rows.Close()
-	var out []Notification
-	for rows.Next() {
-		var n Notification
-		var kind string
-		var payload []byte
-		e := &n.Event
-		if err := rows.Scan(&n.OutboxID, &n.Attempts, &n.Failures, &e.ID, &kind, &e.At, &e.ProjectID, &e.ProjectKey, &e.TicketID,
-			&e.Status, &e.PrevStatus, &e.Action, &e.UserID, &e.ActorID, &payload); err != nil {
-			return nil, err
-		}
-		e.Kind = notify.Kind(kind)
+	out := c.items
+	for i := range out { // 提交后再解析：载荷损坏时该批仍占着租约，不会立即反复领取
+		e := &out[i].Event
 		var p eventPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
+		if err := json.Unmarshal(payloads[out[i].OutboxID], &p); err != nil {
 			return nil, fmt.Errorf("store: event %d payload: %w", e.ID, err)
 		}
 		e.TicketType, e.Title, e.Body, e.URL, e.Perspectives = p.TicketType, p.Title, p.Body, p.URL, p.Perspectives
-		out = append(out, n)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	slices.SortFunc(out, func(a, b Notification) int { return cmp.Compare(a.OutboxID, b.OutboxID) })
 	return out, nil
@@ -95,7 +93,10 @@ func (s *Store) ClaimTasks(ctx context.Context, limit int, lease time.Duration) 
 	if lease <= 0 {
 		lease = DefaultLease
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	c, err := claim(ctx, s, outboxClaims, func(rows *sql.Rows) (t Task, id int64, until time.Time, err error) {
+		err = rows.Scan(&t.OutboxID, &t.Attempts, &t.Failures, &until, &t.TicketID, &t.Op, &t.Payload)
+		return t, t.OutboxID, until, err
+	}, `
 		UPDATE lingo_outbox o
 		SET locked_until = now() + make_interval(secs => $2), attempts = o.attempts + 1, updated_at = now()
 		WHERE o.id IN (
@@ -109,25 +110,13 @@ func (s *Store) ClaimTasks(ctx context.Context, limit int, lease time.Duration) 
 		    ORDER BY c.id
 		    LIMIT $1
 		    FOR UPDATE SKIP LOCKED)
-		RETURNING o.id, o.attempts, o.failures, COALESCE(o.ticket_id, 0), COALESCE(o.payload->>'op', ''), o.payload`,
+		RETURNING o.id, o.attempts, o.failures, o.locked_until, COALESCE(o.ticket_id, 0), COALESCE(o.payload->>'op', ''), o.payload`,
 		limit, lease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("store: claim tasks: %w", err)
 	}
-	defer rows.Close()
-	var out []Task
-	for rows.Next() {
-		var t Task
-		if err := rows.Scan(&t.OutboxID, &t.Attempts, &t.Failures, &t.TicketID, &t.Op, &t.Payload); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(out, func(a, b Task) int { return cmp.Compare(a.OutboxID, b.OutboxID) })
-	return out, nil
+	slices.SortFunc(c.items, func(a, b Task) int { return cmp.Compare(a.OutboxID, b.OutboxID) })
+	return c.items, nil
 }
 
 // CompleteTask 标记任务完成。

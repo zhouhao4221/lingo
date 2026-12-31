@@ -238,19 +238,20 @@ func (s *Store) SearchKnowledgeWords(ctx context.Context, projects []string, pro
 
 // LeaseKnowledgeExtraction 实现 knowledge.Store：与 ClaimKnowledgeExtractions 共用 locked_until。
 func (s *Store) LeaseKnowledgeExtraction(ctx context.Context, ticketID int64, lease time.Duration) (time.Time, bool, error) {
-	var until time.Time
-	err := s.db.QueryRowContext(ctx, `INSERT INTO lingo_knowledge_extractions AS e (ticket_id, status, locked_until)
+	c, err := claim(ctx, s, extractionClaims, scanExtraction, `INSERT INTO lingo_knowledge_extractions AS e (ticket_id, status, locked_until)
 		VALUES ($1, 'done', now() + $2 * interval '1 millisecond')
 		ON CONFLICT (ticket_id) DO UPDATE SET locked_until = EXCLUDED.locked_until, updated_at = now()
 		WHERE e.locked_until IS NULL OR e.locked_until < now()
-		RETURNING e.locked_until`, ticketID, lease.Milliseconds()).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
+		RETURNING e.ticket_id, e.locked_until`, ticketID, lease.Milliseconds())
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("store: lease knowledge extraction %d: %w", ticketID, err)
 	}
-	return until, true, nil
+	return c.until, len(c.ids) > 0, nil
+}
+
+func scanExtraction(rows *sql.Rows) (id, key int64, until time.Time, err error) {
+	err = rows.Scan(&id, &until)
+	return id, id, until, err
 }
 
 // ReleaseKnowledgeExtraction 实现 knowledge.Store。
@@ -296,26 +297,25 @@ func (s *Store) AddKnowledgeCites(ctx context.Context, ids []int64) error {
 }
 
 // ClaimKnowledgeEmbeds 实现 knowledge.Store。
-func (s *Store) ClaimKnowledgeEmbeds(ctx context.Context, model string, limit int, lease time.Duration, modelOnly bool) ([]knowledge.Pending, error) {
-	rows, err := s.db.QueryContext(ctx, `UPDATE lingo_knowledge k SET embed_locked_until = now() + $3 * interval '1 millisecond'
+func (s *Store) ClaimKnowledgeEmbeds(ctx context.Context, model string, limit int, lease time.Duration, modelOnly bool) ([]knowledge.Pending, time.Time, error) {
+	c, err := claim(ctx, s, embedClaims, func(rows *sql.Rows) (p knowledge.Pending, id int64, until time.Time, err error) {
+		err = rows.Scan(&p.ID, &p.Text, &p.UpdatedAt, &until)
+		return p, p.ID, until, err
+	}, `UPDATE lingo_knowledge k SET embed_locked_until = now() + $3 * interval '1 millisecond'
 		FROM (SELECT k.id FROM lingo_knowledge k
 		      WHERE k.status = 'active' AND (k.embedding IS NULL OR ($1 <> '' AND k.embed_model IS DISTINCT FROM $1))
 		        AND (k.embed_locked_until IS NULL OR k.embed_locked_until < now()) AND (NOT $4 OR `+knowledgeModelExpr+`)
 		      ORDER BY k.id LIMIT $2 FOR UPDATE OF k SKIP LOCKED) c
-		WHERE k.id = c.id RETURNING k.id, k.question || E'\n' || k.answer, k.updated_at`, model, limit, lease.Milliseconds(), modelOnly)
+		WHERE k.id = c.id RETURNING k.id, k.question || E'\n' || k.answer, k.updated_at, k.embed_locked_until`, model, limit, lease.Milliseconds(), modelOnly)
 	if err != nil {
-		return nil, fmt.Errorf("store: claim knowledge embeds: %w", err)
+		return nil, time.Time{}, fmt.Errorf("store: claim knowledge embeds: %w", err)
 	}
-	defer rows.Close()
-	var out []knowledge.Pending
-	for rows.Next() {
-		var p knowledge.Pending
-		if err := rows.Scan(&p.ID, &p.Text, &p.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return c.items, c.until, nil
+}
+
+// ReleaseKnowledgeEmbeds 实现 knowledge.Store。
+func (s *Store) ReleaseKnowledgeEmbeds(ctx context.Context, ids []int64, until time.Time) error {
+	return s.releaseClaim(ctx, embedClaims, ids, until)
 }
 
 // SaveKnowledgeEmbedding 实现 knowledge.Store。
@@ -462,32 +462,23 @@ func (s *Store) PurgeKnowledgeMisses(ctx context.Context, before time.Time) (int
 }
 
 // ClaimKnowledgeExtractions 实现 knowledge.Store。
-func (s *Store) ClaimKnowledgeExtractions(ctx context.Context, limit int, lease time.Duration) ([]int64, error) {
+func (s *Store) ClaimKnowledgeExtractions(ctx context.Context, limit int, lease time.Duration) ([]int64, time.Time, error) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO lingo_knowledge_extractions (ticket_id)
 		SELECT t.id FROM lingo_tickets t WHERE t.type IN ('bug', 'feature') AND t.status IN ('released', 'deployed', 'closed')
 		  AND NOT EXISTS (SELECT 1 FROM lingo_knowledge_extractions e WHERE e.ticket_id = t.id)
 		ON CONFLICT (ticket_id) DO NOTHING`); err != nil {
-		return nil, fmt.Errorf("store: enqueue knowledge extractions: %w", err)
+		return nil, time.Time{}, fmt.Errorf("store: enqueue knowledge extractions: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `UPDATE lingo_knowledge_extractions e SET locked_until = now() + $2 * interval '1 millisecond',
+	c, err := claim(ctx, s, extractionClaims, scanExtraction, `UPDATE lingo_knowledge_extractions e SET locked_until = now() + $2 * interval '1 millisecond',
 		updated_at = now()
 		FROM (SELECT ticket_id FROM lingo_knowledge_extractions
 		      WHERE status = 'pending' AND (locked_until IS NULL OR locked_until < now())
 		      ORDER BY ticket_id LIMIT $1 FOR UPDATE SKIP LOCKED) c
-		WHERE e.ticket_id = c.ticket_id RETURNING e.ticket_id`, limit, lease.Milliseconds())
+		WHERE e.ticket_id = c.ticket_id RETURNING e.ticket_id, e.locked_until`, limit, lease.Milliseconds())
 	if err != nil {
-		return nil, fmt.Errorf("store: claim knowledge extractions: %w", err)
+		return nil, time.Time{}, fmt.Errorf("store: claim knowledge extractions: %w", err)
 	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return c.ids, c.until, nil
 }
 
 // FinishKnowledgeExtraction 实现 knowledge.Store。

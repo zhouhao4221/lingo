@@ -95,7 +95,14 @@ func (s *Store) ClaimDeliveries(ctx context.Context, limit int, lease time.Durat
 	if lease <= 0 {
 		lease = DefaultLease
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	c, err := claim(ctx, s, deliveryClaims, func(rows *sql.Rows) (d Delivery, id int64, until time.Time, err error) {
+		var kind string
+		var issue sql.NullInt64
+		err = rows.Scan(&d.ID, &d.DeliveryID, &d.Event, &d.EventType, &kind, &d.DedupKey, &d.Repo, &issue,
+			&d.FromBot, &d.Payload, &d.ParseError, &d.ReceivedAt, &d.Attempts, &d.Failures, &until)
+		d.Kind, d.IssueNumber = webhook.Kind(kind), issue.Int64
+		return d, d.ID, until, err
+	}, `
 		UPDATE lingo_webhook_deliveries d
 		SET locked_until = now() + make_interval(secs => $2), attempts = d.attempts + 1
 		WHERE d.id IN (
@@ -110,29 +117,13 @@ func (s *Store) ClaimDeliveries(ctx context.Context, limit int, lease time.Durat
 		    LIMIT $1
 		    FOR UPDATE SKIP LOCKED)
 		RETURNING d.id, d.delivery_id, d.event, d.event_type, d.kind, d.dedup_key, d.repo, d.issue_number,
-		          d.from_bot, d.payload, d.parse_error, d.received_at, d.attempts, d.failures`,
+		          d.from_bot, d.payload, d.parse_error, d.received_at, d.attempts, d.failures, d.locked_until`,
 		limit, lease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("store: claim deliveries: %w", err)
 	}
-	defer rows.Close()
-	var out []Delivery
-	for rows.Next() {
-		var d Delivery
-		var kind string
-		var issue sql.NullInt64
-		if err := rows.Scan(&d.ID, &d.DeliveryID, &d.Event, &d.EventType, &kind, &d.DedupKey, &d.Repo, &issue,
-			&d.FromBot, &d.Payload, &d.ParseError, &d.ReceivedAt, &d.Attempts, &d.Failures); err != nil {
-			return nil, err
-		}
-		d.Kind, d.IssueNumber = webhook.Kind(kind), issue.Int64
-		out = append(out, d)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(out, func(a, b Delivery) int { return cmp.Compare(a.ID, b.ID) })
-	return out, nil
+	slices.SortFunc(c.items, func(a, b Delivery) int { return cmp.Compare(a.ID, b.ID) })
+	return c.items, nil
 }
 
 // 收尾操作只在租约仍属于本次领取（attempts 未变且未处理完成）时生效，否则返回 ErrLeaseLost。

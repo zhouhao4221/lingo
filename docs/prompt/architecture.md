@@ -75,6 +75,7 @@ docs/                需求（requirements/）、架构（architecture/）、Pro
 - **迁移单独执行**：`New` 不自动迁移，由宿主发布流程调用 `lingo.Migrate`（advisory lock 防并发）；迁移须向前兼容，保证新旧版本可同时运行
 - **Handler 与 Run 可分离**：宿主可在同一进程同时挂载 Handler 与运行 `Run`，也可分进程分别扩容
 - **Worker 多实例安全**：outbox 取任务用 `SELECT … FOR UPDATE SKIP LOCKED`；定时任务用数据库咨询锁（advisory lock）保证单实例执行
+- **领取不丢结果**：加租约的领取一律经 `store.claim`（显式事务：先读到结果再提交，提交应答丢失时按租约到期时间释放），不要用自动提交的 `UPDATE … RETURNING`，否则重载取消 ctx 时条目会干等租约到期
 - **优雅退出**：`Run` 随 ctx 取消退出，处理完在途任务；HTTP 优雅关闭由宿主负责
 
 ## 测试规范

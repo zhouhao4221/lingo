@@ -143,17 +143,27 @@ func (s *Service) ExtractPending(ctx context.Context) (int, error) {
 	if ex == nil || s.o.Tickets == nil {
 		return 0, nil
 	}
-	ids, err := s.o.Store.ClaimKnowledgeExtractions(ctx, extractBatch, extractLease)
+	ids, until, err := s.o.Store.ClaimKnowledgeExtractions(ctx, extractBatch, extractLease)
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
 	for _, id := range ids {
-		status, msg := s.extractOne(ctx, ex, id)
-		if err := s.o.Store.FinishKnowledgeExtraction(ctx, id, status, msg, extractMaxAttempts, s.o.Now().Add(extractRetry)); err != nil {
+		if err := s.extractClaimed(ctx, ex, id, until); err != nil {
 			return 0, err
 		}
 	}
 	return len(ids), nil
+}
+
+// extractClaimed 抽取一张已领取的工单并记录结果；因退出（ctx 取消）没有做完的立即释放，不计失败。
+func (s *Service) extractClaimed(ctx context.Context, ex Extractor, id int64, until time.Time) error {
+	status, msg := s.extractOne(ctx, ex, id)
+	fctx, cancel := finishContext(ctx)
+	defer cancel()
+	if status == "failed" && ctx.Err() != nil {
+		return s.o.Store.ReleaseKnowledgeExtraction(fctx, id, until)
+	}
+	return s.o.Store.FinishKnowledgeExtraction(fctx, id, status, msg, extractMaxAttempts, s.o.Now().Add(extractRetry))
 }
 
 // extractOne 抽取一张工单，返回结束状态（done / skipped / failed）与失败原因。
