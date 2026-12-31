@@ -273,7 +273,7 @@ l, err := lingo.New(lingo.Config{ /* … */ Tools: []lingo.Tool{orderTool, leave
 | `GET /knowledge/search?q=&project=&limit=`；`GET` / `POST /knowledge`、`PUT` / `DELETE /knowledge/{id}`、`POST /knowledge/{id}/disable\|enable`、`POST /knowledge/disable-by-ticket`、`POST /knowledge/{id}/approve\|reject`、`GET /knowledge/unanswered` | 知识库：检索（所有角色）；维护与审核（reviewer / admin） |
 | `GET /data-requests?tool=&user_id=&status=&since=&until=&before=&limit=` | 业务数据工具调用审计：本人的，以及 reviewer / admin 明确负责的项目内的 |
 | `GET /tickets/visible?project=&status=&before=` | 可查看的工单：本人的 + `TicketAudience` 放宽可见的同事的（只读） |
-| `GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&limit=` | 反馈管理列表（Go `ListTickets`）：返回 `{tickets, total, next_before}`（`sort=triage_since` 时另含 `next_cursor`）；external 默认只含本人（`shared=true` 另含同事的），agent 只含已转出的，reviewer / admin 为 `User.Projects` 内全部（`User.Projects` 为空时为 `Config.Projects` 全部）。`status` 逗号分隔表示任一；`q` 按空白拆词（最多 10 个、每个最多 100 字）；`mine` / `shared` 只接受 `true`\|`false`\|`1`\|`0`；`time_field` 默认 `created`，可选 `updated`\|`forwarded`；`from` / `to` 为 RFC 3339，`to` 不含；`before` 为上一页的 `next_before`；`limit` 默认 50、最大 200；`submitter` 按提交人姓名快照子串匹配（不区分大小写，最多 100 字）；`sort=triage_since` 时只含当前待确认的，按进入待确认的时间 `triage_since` 从早到晚、同一时间按 ID，翻页用 `cursor`（上一页的 `next_cursor`，不能与 `before` 同用）；不合法返回 400 |
+| `GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&offset=&limit=` | 反馈管理列表（Go `ListTickets`）：返回 `{tickets, total, next_before}`（`sort=triage_since` 时另含 `next_cursor`）；external 默认只含本人（`shared=true` 另含同事的），agent 只含已转出的，reviewer / admin 为 `User.Projects` 内全部（`User.Projects` 为空时为 `Config.Projects` 全部）。`status` 逗号分隔表示任一；`q` 按空白拆词（最多 10 个、每个最多 100 字）；`mine` / `shared` 只接受 `true`\|`false`\|`1`\|`0`；`time_field` 默认 `created`，可选 `updated`\|`forwarded`；`from` / `to` 为 RFC 3339，`to` 不含；`before` 为上一页的 `next_before`；`limit` 默认 50、最大 200；`submitter` 按提交人姓名快照子串匹配（不区分大小写，最多 100 字）；`sort=triage_since` 时只含当前待确认的，按进入待确认的时间 `triage_since` 从早到晚、同一时间按 ID，翻页用 `cursor`（上一页的 `next_cursor`，不能与 `before` 同用）；`offset` 为跳过的条数，配合 `limit` 按页码跳页，给出时（含 `0`）不能与 `before` / `cursor` 同用，见「按页码翻页」；不合法返回 400 |
 | `POST` / `GET /tickets/{id}/perspectives` | 需求视角补充：追加、按视角分组查看（见上文「需求视角」） |
 | `GET /triage`、`GET /triage/summary`、`POST /tickets/{id}/forward\|answer\|merge\|reject` | 后台确认（reviewer / admin） |
 | `POST /tickets/{id}/knowledge/reextract` | 按新规则（只用 ReplyMarked 范围内的评论）为来源未知的旧抽取知识重新抽取一条待审核候选（Go `ReextractTicketKnowledge`，reviewer / admin，限 `User.Projects`，REQ-012）：旧条目不改；已有可信候选时返回它（`exists`，不调用模型）；只适用于已结案的 Bug / 需求且已有来源未知的抽取条目（否则 409）；无抽取模型 501 |
@@ -291,6 +291,29 @@ l, err := lingo.New(lingo.Config{ /* … */ Tools: []lingo.Tool{orderTool, leave
 | `GET` / `PUT /settings/connections`、`POST /settings/connections/test` | 连接配置（模型与 Gitea）：查看（密钥为掩码）、按字段修改、连通测试（权限见 `Config.AuthorizeSettings`） |
 
 写操作须使用 `Content-Type: application/json`（防 CSRF）；错误响应为 `{"error":{"code","message"}}`。
+
+#### 按页码翻页（每页 20 条，可跳页）
+
+`GET /tickets`（Go `ListTickets`）用 `offset` + `limit` 跳页：第 n 页（从 1 起）`offset = (n-1) * 20`，总页数 `ceil(total / 20)`。所有角色用法相同，提交人（external）默认只列出、只统计本人的工单。
+
+```http
+GET /tickets?offset=40&limit=20                      # 第 3 页，新的在前
+GET /tickets?sort=triage_since&offset=0&limit=20     # 待处理，等得最久的在前，第 1 页
+```
+
+```go
+offset := (page - 1) * 20 // page 从 1 起
+p, err := l.ListTickets(ctx, u, lingo.TicketListFilter{Offset: &offset, Limit: 20})
+if err != nil {
+	return err
+}
+pages := (p.Total + 19) / 20
+```
+
+- 两种排序次序都固定：默认按 ID 从大到小；`sort=triage_since` 按进入待确认的时间从早到晚，同一时间按 ID 从小到大。
+- 超出末页时 `tickets` 为空，`total` 仍为总数；`offset` 为负，或显式给出（含 `0`）又带 `before` / `cursor` 时返回 400（Go 为 `ErrInvalidInput`）。
+- 响应里的 `next_before` / `next_cursor` 照常返回，按页码翻页时忽略即可。
+- 翻页期间有工单新增或离开筛选范围时，后面的页会整体移位，可能重复或漏看；要求不重不漏（如导出、逐条处理）时用游标，不传 `offset`。
 
 ### MCP 工具
 

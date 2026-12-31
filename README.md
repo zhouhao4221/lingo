@@ -265,7 +265,7 @@ Model and Gitea connection settings (addresses, tokens / API keys, webhook secre
 | `GET /knowledge/search?q=&project=&limit=`; `GET` / `POST /knowledge`, `PUT` / `DELETE /knowledge/{id}`, `POST /knowledge/{id}/disable\|enable`, `POST /knowledge/disable-by-ticket`, `POST /knowledge/{id}/approve\|reject`, `GET /knowledge/unanswered` | Knowledge base: search (all roles); maintenance and review (reviewers / admins) |
 | `GET /data-requests?tool=&user_id=&status=&since=&until=&before=&limit=` | Business data tool call audit: your own, plus projects reviewers / admins are explicitly responsible for |
 | `GET /tickets/visible?project=&status=&before=` | Tickets the caller can view: their own plus teammates' via `TicketAudience` (read-only) |
-| `GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&limit=` | Feedback management list (Go `ListTickets`): returns `{tickets, total, next_before}` (plus `next_cursor` with `sort=triage_since`); externals see only their own by default (`shared=true` adds teammates'), agents only forwarded tickets, reviewers / admins everything within `User.Projects` (all of `Config.Projects` when `User.Projects` is empty). `status` is comma-separated (any of); `q` is split on whitespace (at most 10 words, 100 chars each); `mine` / `shared` accept only `true`\|`false`\|`1`\|`0`; `time_field` defaults to `created`, or `updated`\|`forwarded`; `from` / `to` are RFC 3339, `to` exclusive; `before` is the previous page's `next_before`; `limit` defaults to 50, max 200; `submitter` matches a substring of the submitter's name snapshot (case-insensitive, max 100 chars); `sort=triage_since` lists only tickets currently pending triage, oldest `triage_since` first (ties by ID), paged with `cursor` = the previous `next_cursor` (not combinable with `before`); invalid values return 400 |
+| `GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&offset=&limit=` | Feedback management list (Go `ListTickets`): returns `{tickets, total, next_before}` (plus `next_cursor` with `sort=triage_since`); externals see only their own by default (`shared=true` adds teammates'), agents only forwarded tickets, reviewers / admins everything within `User.Projects` (all of `Config.Projects` when `User.Projects` is empty). `status` is comma-separated (any of); `q` is split on whitespace (at most 10 words, 100 chars each); `mine` / `shared` accept only `true`\|`false`\|`1`\|`0`; `time_field` defaults to `created`, or `updated`\|`forwarded`; `from` / `to` are RFC 3339, `to` exclusive; `before` is the previous page's `next_before`; `limit` defaults to 50, max 200; `submitter` matches a substring of the submitter's name snapshot (case-insensitive, max 100 chars); `sort=triage_since` lists only tickets currently pending triage, oldest `triage_since` first (ties by ID), paged with `cursor` = the previous `next_cursor` (not combinable with `before`); `offset` skips that many tickets, for page-number navigation with `limit`; when given (even `0`) it cannot be combined with `before` / `cursor`, see "Page numbers"; invalid values return 400 |
 | `POST` / `GET /tickets/{id}/perspectives` | Requirement perspectives: add, list grouped by perspective (see above) |
 | `GET /triage`, `GET /triage/summary`, `POST /tickets/{id}/forward\|answer\|merge\|reject` | Triage (reviewer / admin) |
 | `POST /tickets/{id}/knowledge/reextract` | Re-extract a pending knowledge candidate under the new rules (ReplyMarked-scope comments only) for a ticket whose extracted knowledge has unknown provenance (Go `ReextractTicketKnowledge`, reviewer / admin within `User.Projects`, REQ-012); the old entry is untouched; returns an existing trusted candidate as `exists` without calling the model; only for closed bug / feature tickets that have such an entry (otherwise 409); 501 without an extraction model |
@@ -283,6 +283,29 @@ Model and Gitea connection settings (addresses, tokens / API keys, webhook secre
 | `GET` / `PUT /settings/connections`, `POST /settings/connections/test` | Connection settings (model and Gitea): view (secrets masked), update by field, test (access per `Config.AuthorizeSettings`) |
 
 Write requests must use `Content-Type: application/json` (CSRF protection); errors are `{"error":{"code","message"}}`.
+
+#### Page numbers (20 per page, jump to any page)
+
+`GET /tickets` (Go `ListTickets`) jumps to a page with `offset` + `limit`: page n (from 1) is `offset = (n-1) * 20`, and there are `ceil(total / 20)` pages. It works the same for every role; submitters (external) list and count only their own tickets by default.
+
+```http
+GET /tickets?offset=40&limit=20                      # page 3, newest first
+GET /tickets?sort=triage_since&offset=0&limit=20     # pending triage, longest waiting first, page 1
+```
+
+```go
+offset := (page - 1) * 20 // page starts at 1
+p, err := l.ListTickets(ctx, u, lingo.TicketListFilter{Offset: &offset, Limit: 20})
+if err != nil {
+	return err
+}
+pages := (p.Total + 19) / 20
+```
+
+- Both orders are fixed: by default ID descending; `sort=triage_since` is by time entering triage, oldest first, ties by ID ascending.
+- Past the last page `tickets` is empty and `total` is still the full count. A negative `offset`, or an explicit one (even `0`) together with `before` / `cursor`, returns 400 (`ErrInvalidInput` in Go).
+- `next_before` / `next_cursor` are still returned; ignore them when paging by number.
+- If tickets are added or leave the filter while paging, later pages shift and may repeat or skip some. When every ticket must be seen exactly once (exports, batch processing), use the cursors without `offset`.
 
 ### MCP tools
 

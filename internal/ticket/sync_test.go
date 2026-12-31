@@ -192,6 +192,10 @@ func (m *memStore) ListVisible(_ context.Context, q VisibleQuery) ([]*Ticket, er
 func (m *memStore) Search(_ context.Context, q SearchQuery) ([]*Ticket, error) {
 	m.lastSearch = &q
 	var out []*Ticket
+	skip := 0
+	if q.Offset != nil {
+		skip = *q.Offset
+	}
 	for _, t := range m.matching(q) {
 		if q.BeforeID > 0 && t.ID >= q.BeforeID {
 			continue
@@ -200,6 +204,10 @@ func (m *memStore) Search(_ context.Context, q SearchQuery) ([]*Ticket, error) {
 			if ts, at := t.TriageSince.UnixMicro(), q.AfterTriage.UnixMicro(); ts < at || (ts == at && t.ID <= q.AfterID) {
 				continue
 			}
+		}
+		if skip > 0 {
+			skip--
+			continue
 		}
 		if len(out) == q.Limit {
 			break
