@@ -417,6 +417,11 @@ type TicketListFilter struct {
 	// 翻页无重复；翻页开始前已提交且仍在待确认的工单不会遗漏；翻页期间新进入的通常排在末尾，但不保证出现在本轮翻页里
 	// （从首页重新加载可见）。
 	Cursor string
+	// Offset 非空时按偏移翻页（跳页）：跳过排在前面的 *Offset 张，再取 Limit 张；第 n 页（从 1 起）为 (n-1)*Limit。两种 Sort 都可用，
+	// 次序固定（同一时间按 ID）。显式给出（含 0）时不能与 BeforeID、Cursor 同用，负数不合法，均返回 ErrInvalidInput；超出末页时
+	// Tickets 为空、Total 不变。Limit 为 0 或超过 200 时按默认 / 上限取，按页码换算时请显式传 1–200 的 Limit。
+	// 翻页期间有工单新增或离开筛选范围时，后面的页会整体移位（可能重复或漏看），要求不重不漏时用游标。nil（默认）为游标翻页。
+	Offset *int
 }
 
 // ListTickets 的排序（TicketListFilter.Sort）。
@@ -428,7 +433,7 @@ const (
 // TicketPage 是 ListTickets 的一页结果。
 type TicketPage struct {
 	Tickets []Ticket `json:"tickets"` // 默认新的在前（按 ID 降序）；TicketSortTriageSince 时按进入待确认的时间从早到晚
-	// Total 是符合条件的工单总数（不受 BeforeID 与 Limit 影响；与 Tickets 分两次查询，并发写入时可能略有出入）。
+	// Total 是符合条件的工单总数（不受 BeforeID、Cursor、Offset 与 Limit 影响；与 Tickets 分两次查询，并发写入时可能略有出入）。
 	Total int `json:"total"`
 	// NextBefore 是默认排序下一页的 BeforeID；为 0 表示没有下一页（TicketSortTriageSince 排序时恒为 0）。
 	NextBefore int64 `json:"next_before"`

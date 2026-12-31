@@ -180,7 +180,12 @@ func (s *Store) Search(ctx context.Context, q ticket.SearchQuery) ([]*ticket.Tic
 		where += fmt.Sprintf(" AND t.id < $%d", len(args))
 	}
 	args = append(args, q.Limit)
-	return s.tickets(ctx, "SELECT "+ticketColumns+" WHERE "+where+fmt.Sprintf(" ORDER BY %s LIMIT $%d", order, len(args)), args...)
+	page := fmt.Sprintf(" ORDER BY %s LIMIT $%d", order, len(args)) // 两种排序都以唯一的 t.id 收尾，偏移翻页次序固定
+	if q.Offset != nil {
+		args = append(args, *q.Offset)
+		page += fmt.Sprintf(" OFFSET $%d", len(args))
+	}
+	return s.tickets(ctx, "SELECT "+ticketColumns+" WHERE "+where+page, args...)
 }
 
 // Stats 实现 ticket.QueryStore。

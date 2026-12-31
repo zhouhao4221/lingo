@@ -138,7 +138,9 @@ type SearchQuery struct {
 	// AfterTriage / AfterID 是 OrderTriageAsc 的游标：只含 (triage_since, id) 大于它的；AfterID 为 0 表示首页。
 	AfterTriage time.Time
 	AfterID     int64
-	Limit       int
+	// Offset 非空时按偏移翻页：跳过排在前面的 *Offset 张（须 >= 0，由 List 校验），不能与任何游标同用。
+	Offset *int
+	Limit  int
 }
 
 // StatRow 是工单统计的一行。
@@ -157,7 +159,7 @@ type QueryStore interface {
 	ListVisible(ctx context.Context, q VisibleQuery) ([]*Ticket, error)
 	// Search 按条件检索工单（新的在前）。
 	Search(ctx context.Context, q SearchQuery) ([]*Ticket, error)
-	// Stats 按项目、类型、状态统计符合条件的工单数（忽略 BeforeID 与 Limit）。
+	// Stats 按项目、类型、状态统计符合条件的工单数（忽略 BeforeID、Offset 与 Limit）。
 	Stats(ctx context.Context, q SearchQuery) ([]StatRow, error)
 	Events(ctx context.Context, q EventQuery) ([]notify.Event, error)
 	Comments(ctx context.Context, ticketID int64, publicOnly bool) ([]Comment, error)
@@ -281,13 +283,16 @@ func ParseTriageCursor(s string) (time.Time, int64, error) {
 	return time.Time{}, 0, fmt.Errorf("%w: cursor %q", ErrInvalid, s)
 }
 
-// List 返回调用者可读、符合条件的一页工单（新的在前）与符合条件的总数（忽略 BeforeID 与 Limit），供接入方的反馈管理列表
+// List 返回调用者可读、符合条件的一页工单（新的在前）与符合条件的总数（忽略游标、Offset 与 Limit），供接入方的反馈管理列表
 // 使用（REQ-010）。可见范围与 Search 完全一致（同一个 searchScope）：external 为本人的（mine 为假且 Principal.Peers 非空时
 // 另含被放宽可见的提交人的），agent 只含已转出的（mine 为真时为空），reviewer / admin 为项目范围内全部（mine 为真时只含本人
-// 提交的）；project 不在范围内时为空。hasMore 报告 BeforeID 之后是否还有下一页。
+// 提交的）；project 不在范围内时为空。hasMore 报告本页之后是否还有下一页。
 //
 // q.Order 为 OrderTriageAsc 时只含当前待确认的工单，按 triage_since、ID 正序，游标为 AfterTriage / AfterID（BeforeID 须为 0）；
 // 默认排序下 AfterID 须为 0。q.SubmitterName 按提交人姓名子串匹配（最多 MaxListNameRunes 字）。
+//
+// q.Offset 非空（含指向 0）时按偏移翻页，两种排序都可用，不能与 BeforeID、AfterTriage / AfterID 同用，负数返回 ErrInvalid；
+// 越界时 ts 为空、total 仍为总数。
 func (s *Service) List(ctx context.Context, p auth.Principal, project string, mine bool, q SearchQuery) (ts []*Ticket, total int, hasMore bool, err error) {
 	switch q.Order {
 	case OrderIDDesc:
@@ -300,6 +305,14 @@ func (s *Service) List(ctx context.Context, p auth.Principal, project string, mi
 		}
 	default:
 		return nil, 0, false, fmt.Errorf("%w: sort %q", ErrInvalid, q.Order)
+	}
+	if q.Offset != nil {
+		if *q.Offset < 0 {
+			return nil, 0, false, fmt.Errorf("%w: offset must not be negative", ErrInvalid)
+		}
+		if q.BeforeID != 0 || q.AfterID != 0 || !q.AfterTriage.IsZero() {
+			return nil, 0, false, fmt.Errorf("%w: offset cannot be used with a cursor", ErrInvalid)
+		}
 	}
 	if utf8.RuneCountInString(q.SubmitterName) > MaxListNameRunes {
 		return nil, 0, false, fmt.Errorf("%w: submitter name longer than %d characters", ErrInvalid, MaxListNameRunes)
@@ -337,6 +350,9 @@ func (s *Service) List(ctx context.Context, p auth.Principal, project string, mi
 	}
 	if total == 0 {
 		return nil, 0, false, nil
+	}
+	if q.Offset != nil && *q.Offset >= total { // 越界：不必再查
+		return nil, total, false, nil
 	}
 	n := limitOf(q.Limit, DefaultLimit)
 	q.Limit = n + 1 // 多取一条判断是否还有下一页

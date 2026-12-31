@@ -3,9 +3,9 @@
 | 字段 | 内容 |
 |-----|------|
 | 产品名称 | 灵工 Lingo（连接 Agent AI 智能开发团队与用户的知识问答 Agent） |
-| 文档版本 | v1.39 |
+| 文档版本 | v1.41 |
 | 创建日期 | 2026-11-13 |
-| 最后更新 | 2026-12-11 |
+| 最后更新 | 2027-01-01 |
 | 文档负责人 | haiqing |
 | 状态 | 草稿 |
 
@@ -28,6 +28,7 @@
 | v1.33 | 2026-11-25 | haiqing | REQ-008 业务数据 Tool（只读）：3.2.0.5 注册校验、三种入口、超时并发熔断、审计先行与可见范围；数据模型新增 lingo_data_requests（0007） |
 | v1.34 | 2026-11-26 | haiqing | REQ-009 知识问答图片提问（待评审）：提问可附带最多 4 张 PNG / JPEG / WebP（沿用 Attachment、不带 URL、允许只发图），经 FetchAttachment（Purpose=question）以提问人身份读取并校验后按 OpenAI 兼容多模态格式发给回答模型；模型连接声明图片能力，不支持时明确报错；迁移 0008 为问答消息加 attachments 列 |
 | v1.38 | 2026-11-27 | haiqing | 模型内容策略（REQ-012，待办 #793）：新增显式启用的 `Config.ModelContent = ModelContentMarked`，模型准入与用户可见（ReplyMode）分开：external 问答与自动抽取只用 ReplyMarked 范围内的评论（按同步时原始标记判定，未判定的不准入），问答检索、知识向量、历史与回答候选只用来源可信的内容；新增 `ReextractTicketKnowledge`（REST `POST /tickets/{id}/knowledge/reextract`，reviewer / admin，手动按新规则重新抽取来源未知的旧知识为新候选）与 `KnowledgeEntry.ModelInput`；迁移 0009 只加可空来源列并拆分抽取候选唯一索引，不回填；默认不启用，既有行为不变；回退到 v0.11.0 须先保证不扩大模型输入（见 v0.12.0 版本说明）；合并后随 v0.12.0 发布 |
+| v1.41 | 2027-01-01 | haiqing | 反馈管理列表按页码跳页（REQ-010 增补，待办 #1826）：`TicketListFilter.Offset`（REST `offset`）配合 `Limit`，默认与 `triage_since` 两种排序都可用、次序固定；显式给出（含 0）不能与 `before` / `cursor` 同用，负数返回 400，越界为空页、总数不变；可见范围、总数口径与游标用法不变，无迁移 |
 | v1.40 | 2026-12-25 | haiqing | 工单完结流程（REQ-014，待办 #1314）：工单上线后由提交人确认（`ConfirmTicket` / `ReturnTicket`，默认 7 天自动确认、到期前提醒一次，`Config.AutoConfirmDays`），确认状态独立于工单主状态，不新增主状态；后台补记修复 / 标记已上线（`RecordTicketFix`）；新增事件 `ticket.confirm_required`、`ticket.confirmed`；`DeploySignal.Manual`；迁移 0011；历史工单不发起确认；合并后随 v0.14.0 发布 |
 | v1.39 | 2026-12-11 | haiqing | 统一三类 Gitea 工单模板（REQ-013，待办 #1040）：弹窗表单（`TicketTypes`）、模型整理与 Issue 正文共用灵工内置的一处模板（需求：业务场景 / 期望结果 / 验收标准；问题：业务场景 / 实际表现 / 正常结果；咨询：业务场景 / 具体疑问 / 已知情况选填），不再读取仓库 Issue 模板（`Repo.Templates` 废弃）；Issue 首段公开原始提出人姓名、业务账号（新增 `User.Account`）、岗位（新增 `User.Position`，缺失写“未登记”），取自 `Authenticate`，不写手机号邮箱、不以机器人或确认人代替，姓名与业务账号缺一不可转出；必填段落缺失写“待确认”、空洞视角不显示，技术上下文、确认人与原话折叠；3.2.0.6 脱敏规则相应修改；迁移 0010（提出人快照列）；含联系方式的账号不落库、同事不可见账号、旧单由原提交人补录；三份 Gitea Issue 表单 YAML 由同一定义导出；合并后随 v0.13.0 发布 |
 | v1.37 | 2026-11-27 | haiqing | 反馈管理列表增补（REQ-010，待办 #789）：`ListTickets` / `GET /tickets` 新增 `Sort=triage_since`（只含当前待确认，按实际进入待确认的时间 `triage_since` 从早到晚、同一时间按 ID，`(triage_since, id)` 不透明游标 `next_cursor`）与 `SubmitterName` / `submitter`（提交人姓名快照子串匹配）；默认排序与可见范围不变，无迁移 |
@@ -484,7 +485,7 @@ flowchart LR
 | `admin` | `User.Projects` 内项目的全部工单（为空表示全部项目） | 全部操作，含修改自动转出开关 |
 
 - **同事可见（REQ-004）**：`TicketAudience` 只放宽读（查看、对外评论、可见工单列表、知识问答、版本关联工单），不放宽写（留言、补附件、补充视角）、附件、事件流 / Notifier 与需求视角；按提交人判断（合并工单的主工单不随之可见）；名单上限 1000；回调失败按未放宽处理
-- **反馈管理列表（REQ-010）**：`ListTickets` / `GET /tickets` 的范围与上表及知识问答检索相同（同一套领域逻辑）：external 默认只含本人，显式 `IncludeShared` 才含 `TicketAudience` 同事工单；agent 只含已转出；reviewer / admin 为 `User.Projects` 内全部；范围外项目返回空列表
+- **反馈管理列表（REQ-010）**：`ListTickets` / `GET /tickets` 的范围与上表及知识问答检索相同（同一套领域逻辑）：external 默认只含本人，显式 `IncludeShared` 才含 `TicketAudience` 同事工单；agent 只含已转出；reviewer / admin 为 `User.Projects` 内全部；范围外项目返回空列表；`Total` 与列表同一筛选、同一范围，不反映范围外的数量（游标与 `offset` 翻页相同）
 - **越权返回 404**：访问不属于自己的工单、附件时返回“不存在”，不暴露其存在
 - **存储层强制带范围**：store 层查询函数必须接收访问范围（用户 ID / 项目集合），不提供不带范围的列表查询；测试覆盖越权场景
 - **对 Gitea 脱敏**（REQ-013 修订）：Issue 首段**公开**原始提出人的姓名（`User.Name`）、业务账号（`User.Account`）与岗位（`User.Position`，缺失写“未登记”），均为提交时取自接入方 `Authenticate` 的快照，不取请求正文、表单、提交环境或模型输出，不以机器人或确认转出的后台人员代替；姓名与业务账号缺一（或含手机号、邮箱）、或由 `agent` 角色提交的工单不能转出。Issue 与评论中仍不写手机号、邮箱与 `User.ID`，技术上下文中的手机号与邮箱被去掉；补充评论仍只署“提交人”；需求视角区块标注补充人 `User.Name`（见 3.2.2.1）。附件转出前由后台人员勾选（3.2.1.2）

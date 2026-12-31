@@ -210,21 +210,24 @@ func (l *Lingo) ListVisibleTickets(ctx context.Context, u User, f VisibleTicketF
 }
 
 // ListTickets 返回 u 可查看的工单的一页与总数，供接入方的反馈管理列表使用（REQ-010），可按项目、仓库、类型、状态、关键词、
-// 时间筛选（新的在前，游标分页）。可见范围与 GetTicket、知识问答检索相同，不放宽任何角色：
+// 时间筛选（新的在前，游标分页，或用 Offset 跳页）。可见范围与 GetTicket、知识问答检索相同，不放宽任何角色：
 //   - external：默认只含本人提交的；IncludeShared 为真时另含 Config.TicketAudience 放宽可见的同事工单（只读）；
 //   - agent：只含 User.Projects 内已转出的工单（Mine 为真时为空）；
 //   - reviewer / admin：User.Projects 内全部（User.Projects 为空时为 Config.Projects 全部）；Mine 为真时只含本人提交的。
 //
 // Project 不在调用者范围内时返回空页（不区分项目不存在与无权访问）；角色未知或 external 没有 User.ID 时返回 ErrForbidden；
-// 条件不合法（类型、状态、时间字段、仓库格式、关键词过多或过长、提交人姓名过长、排序或游标不合法）时返回 ErrInvalidInput。
+// 条件不合法（类型、状态、时间字段、仓库格式、关键词过多或过长、提交人姓名过长、排序或游标不合法、Offset 为负或与游标同用）时返回 ErrInvalidInput。
 //
 // Sort 为 TicketSortTriageSince 时只含当前待确认的工单，按实际进入待确认的时间（triage_since）从早到晚、同一时间按 ID
 // 从小到大，游标为 (triage_since, id)，用 Cursor / NextCursor 翻页：无重复，翻页开始前已提交且仍在待确认的不会遗漏，翻页期间
 // 新进入的通常排在末尾但不保证出现在本轮翻页里（triage_since 取应用时钟，并发提交或多实例时钟偏差时可能落在已翻过的位置）；
 // 默认排序与 BeforeID / NextBefore 不变（REQ-010 增补，待办 #789）。
+//
+// 需要页码跳页时用 Offset 配 Limit（REQ-010 增补，待办 #1826），两种排序都可用；Total 与 Tickets 同一筛选、同一可见范围，
+// external 默认只统计本人的，不反映他人的数量。NextBefore / NextCursor 照常返回，继续按偏移翻页时忽略即可，不要与 Offset 同传。
 func (l *Lingo) ListTickets(ctx context.Context, u User, f TicketListFilter) (TicketPage, error) {
 	q := ticket.SearchQuery{Repo: f.Repo, Type: string(f.Type), Statuses: f.Statuses, Keywords: strings.Fields(f.Keyword),
-		TimeField: f.TimeField, From: f.From, To: f.To, BeforeID: f.BeforeID, Limit: f.Limit,
+		TimeField: f.TimeField, From: f.From, To: f.To, BeforeID: f.BeforeID, Offset: f.Offset, Limit: f.Limit,
 		SubmitterName: strings.TrimSpace(f.SubmitterName), Order: f.Sort}
 	if f.Cursor != "" {
 		if f.Sort != TicketSortTriageSince {

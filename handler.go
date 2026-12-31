@@ -16,13 +16,14 @@ import (
 // bad_request / invalid_input（400）、forbidden（403）、not_found（404）、conflict（409）、internal（500）。
 //
 // 工单：GET /ticket-types、POST /tickets、GET /tickets/mine、GET /tickets/{id}、POST /tickets/{id}/comments；
-// 反馈管理列表（REQ-010）：GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&limit=，
+// 反馈管理列表（REQ-010）：GET /tickets?project=&repo=&type=&status=a,b&q=&submitter=&mine=&shared=&time_field=&from=&to=&sort=&before=&cursor=&offset=&limit=，
 // 返回 {"tickets","total","next_before","next_cursor"}，可见范围同 ListTickets。参数：status 逗号分隔、表示任一（重复的去重）；q 按空白拆词
 // （最多 10 个、每个最多 100 字，各词同时命中标题或正文）；mine / shared 只接受 true|false|1|0；time_field 取 created（默认）|
 // updated | forwarded（不传 from / to 时只含已转出的）；from / to 为 RFC 3339，to 不含；before 为上一页的 next_before（首页省略）；
 // limit 默认 50、最大 200；submitter 按提交人姓名子串匹配（不区分大小写，最多 100 字）；sort=triage_since 时只含当前待确认的，
 // 按实际进入待确认的时间从早到晚、同一时间按 ID 从小到大，翻页用 cursor（上一页的 next_cursor，不能与 before 同用；无重复，
-// 翻页开始前已提交的不会遗漏，翻页期间新进入的不保证出现在本轮翻页里）；
+// 翻页开始前已提交的不会遗漏，翻页期间新进入的不保证出现在本轮翻页里）；offset 为跳过的条数（非负整数，配合 limit 按页码跳页，
+// 两种排序都可用，给出时（含 0）不能与 before / cursor 同用，超出末页时 tickets 为空、total 不变）；
 // 其他取值返回 400；
 // 提交人确认（待办 #1314）：POST /tickets/{id}/confirm（确认完成）、POST /tickets/{id}/return（还有问题，{"reason"} 必填）；
 // 补记修复 / 标记已上线（reviewer / admin）：POST /tickets/{id}/fix（字段见 TicketFix，status 与 basis 必填）；
@@ -100,6 +101,14 @@ func (l *Lingo) newRESTHandler() http.Handler {
 			return nil, err
 		}
 		f.Limit = int(limit)
+		if r.Query("offset") != "" { // 显式给出（含 0）才按偏移翻页
+			n, err := r.QueryInt("offset")
+			if err != nil {
+				return nil, err
+			}
+			offset := int(n)
+			f.Offset = &offset
+		}
 		if f.From, err = r.QueryTime("from"); err != nil {
 			return nil, err
 		}
