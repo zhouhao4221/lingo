@@ -28,13 +28,17 @@ func (w *Worker) ProcessWebhooks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	budget := w.batchBudget(claimed)
+	rctx := releaseContext(ctx)
+	defer rctx.cancel()
 	for i, d := range ds {
 		switch {
 		case ctx.Err() != nil:
 			// 退出中：释放尚未开始的条目，交给其他实例或下次启动
-			w.releaseDelivery(ctx, d, "worker shutting down")
+			w.releaseDelivery(rctx.shutdown(), d, "worker shutting down")
 		case i > 0 && time.Now().After(budget):
-			w.releaseDelivery(ctx, d, "lease budget exhausted")
+			fctx, cancel := finishContext(ctx)
+			w.releaseDelivery(fctx, d, "lease budget exhausted")
+			cancel()
 		default:
 			w.handleDelivery(ctx, d)
 		}
@@ -42,9 +46,7 @@ func (w *Worker) ProcessWebhooks(ctx context.Context) (int, error) {
 	return len(ds), nil
 }
 
-func (w *Worker) releaseDelivery(ctx context.Context, d store.Delivery, reason string) {
-	fctx, cancel := finishContext(ctx)
-	defer cancel()
+func (w *Worker) releaseDelivery(fctx context.Context, d store.Delivery, reason string) {
 	w.finishDelivery(d, w.o.Deliveries.ReleaseDelivery(fctx, d, reason, w.o.Now()))
 }
 

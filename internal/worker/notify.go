@@ -22,12 +22,16 @@ func (w *Worker) DeliverNotifications(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	budget := w.batchBudget(claimed)
+	rctx := releaseContext(ctx)
+	defer rctx.cancel()
 	for i, n := range ns {
 		switch {
 		case ctx.Err() != nil:
-			w.releaseNotification(ctx, n, "worker shutting down")
+			w.releaseNotification(rctx.shutdown(), n, "worker shutting down")
 		case i > 0 && time.Now().After(budget):
-			w.releaseNotification(ctx, n, "lease budget exhausted")
+			fctx, cancel := finishContext(ctx)
+			w.releaseNotification(fctx, n, "lease budget exhausted")
+			cancel()
 		default:
 			w.deliver(ctx, n)
 		}
@@ -35,9 +39,7 @@ func (w *Worker) DeliverNotifications(ctx context.Context) (int, error) {
 	return len(ns), nil
 }
 
-func (w *Worker) releaseNotification(ctx context.Context, n store.Notification, reason string) {
-	fctx, cancel := finishContext(ctx)
-	defer cancel()
+func (w *Worker) releaseNotification(fctx context.Context, n store.Notification, reason string) {
 	w.finishNotification(n, w.o.Notifications.ReleaseNotification(fctx, n, reason, w.o.Now()))
 }
 

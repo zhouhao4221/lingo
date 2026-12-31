@@ -13,14 +13,19 @@ import (
 //   - 读到结果之前出错或 ctx 被取消（重载、关停）：事务回滚，没有留下租约；领取语句本身多慢都一样。
 //   - 提交不随 ctx 取消，时限 claimCommitTimeout：提交成功即返回结果，由调用方处理或释放。
 //   - 提交没有得到应答（超时、连接中断）时无法确定是否生效：按本次的租约到期时间释放，时限 claimUndoTimeout。
-//     只有数据库在这段时间内一直不可用时才可能留下租约，返回 ErrClaimStranded，条目等租约到期后恢复。
+//     数据库在这段时间内一直不可用时返回 ErrClaimStranded：提交若已生效，条目等租约到期后恢复。
+//   - 事务持有行锁期间网络中断、数据库又收不到断开（网络分区、宿主机断电）时，没有租约可到期，其他实例也会因
+//     SKIP LOCKED 一直跳过这些条目。所以事务都设 idle_in_transaction_session_timeout = claimIdleTimeout，
+//     由数据库自行结束会话、回滚并放锁，不必等 TCP keepalive（默认约 2 小时）。
 const (
 	claimCommitTimeout = 10 * time.Second
 	claimUndoTimeout   = 10 * time.Second
 	claimUndoRetry     = 200 * time.Millisecond
+	claimIdleTimeout   = 5 * time.Second // 须小于 claimUndoTimeout：释放时能等到失联的领取事务结束
 )
 
-// ErrClaimStranded 表示领取的提交结果未知且未能释放：条目可能要等租约到期才能重新领取。
+// ErrClaimStranded 表示领取的提交结果未知且未能在时限内释放：提交若已生效，条目要等租约到期才能重新领取；
+// 若未生效，领取事务由数据库按 claimIdleTimeout 回滚后即可重新领取。
 var ErrClaimStranded = errors.New("store: claim outcome unknown and not released, items may wait for the lease to expire")
 
 // claimTable 是带租约的表：主键列与租约到期时间列。
@@ -56,6 +61,9 @@ func claim[T any](ctx context.Context, s *Store, t claimTable, scan func(*sql.Ro
 		return none, err
 	}
 	defer tx.Rollback() //nolint:errcheck // 提交后回滚为空操作
+	if err := limitIdle(tctx, tx); err != nil {
+		return none, err
+	}
 	c, err := queryClaim(tctx, tx, scan, query, args...)
 	if err != nil {
 		return none, err
@@ -76,6 +84,12 @@ func claim[T any](ctx context.Context, s *Store, t claimTable, scan func(*sql.Ro
 		return none, err
 	}
 	return c, nil
+}
+
+// limitIdle 限制本事务在两条语句之间的空闲时间，只对本事务生效。
+func limitIdle(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL idle_in_transaction_session_timeout = %d", claimIdleTimeout.Milliseconds()))
+	return err
 }
 
 func queryClaim[T any](ctx context.Context, tx *sql.Tx, scan func(*sql.Rows) (T, int64, time.Time, error), query string, args ...any) (claimed[T], error) {
@@ -119,7 +133,10 @@ func (s *Store) releaseClaim(ctx context.Context, t claimTable, ids []int64, unt
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback() //nolint:errcheck // 提交后回滚为空操作
+	defer tx.Rollback()                        //nolint:errcheck // 提交后回滚为空操作
+	if err := limitIdle(ctx, tx); err != nil { // 下面同样跨语句持有行锁
+		return err
+	}
 	list := textArrayInt(ids)
 	// 先锁行：领取的提交可能仍在数据库中进行，等它结束后，下一条语句才能看到它的结果
 	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM "+t.name+" WHERE "+t.id+" = ANY(($1::text)::bigint[]) ORDER BY "+t.id+" FOR UPDATE", list); err != nil {

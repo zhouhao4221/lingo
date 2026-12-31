@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -32,9 +34,13 @@ type tap struct {
 	mark []byte
 	// onSend 非空时语句不发给数据库：断开连接后调用它，再向驱动返回错误（模拟提交没有到达数据库）
 	onSend func()
-	drop   bool          // 应答到达后断开连接、丢弃应答（数据库已执行完）；为假时扣住应答直到放行或驱动放弃读取
-	seen   chan struct{} // 应答已到达时关闭
-	free   chan struct{} // 关闭后放行扣住的应答
+	// cut 为真时从这条语句起双向静默丢弃，数据库收不到断开（模拟网络分区）；late 非空时改为立即向驱动报错，
+	// late 返回后才把语句送达数据库（模拟提交仍在途中）
+	cut  bool
+	late func()
+	drop bool          // 应答到达后断开连接、丢弃应答（数据库已执行完）；为假时扣住应答直到放行或驱动放弃读取
+	seen chan struct{} // 应答已到达时关闭
+	free chan struct{} // 关闭后放行扣住的应答
 
 	mu   sync.Mutex
 	used bool
@@ -58,6 +64,7 @@ type tapConn struct {
 	p     *tap
 	mu    sync.Mutex
 	armed bool
+	gone  bool          // 已与数据库失联：驱动关闭连接时数据库不会收到断开
 	past  chan struct{} // 驱动因 ctx 取消把读写时限设为过去时关闭
 	once  sync.Once
 }
@@ -72,12 +79,46 @@ func (c *tapConn) Write(b []byte) (int, error) {
 		c.p.onSend()
 		return 0, io.ErrClosedPipe
 	}
+	if hit && c.p.late != nil {
+		c.setGone()
+		msg := bytes.Clone(b)
+		go func() {
+			c.p.late()
+			_, _ = c.Conn.Write(msg)
+		}()
+		return 0, io.ErrClosedPipe
+	}
+	if hit && c.p.cut {
+		c.setGone()
+	}
+	if c.isGone() {
+		return len(b), nil
+	}
 	if hit {
 		c.mu.Lock()
 		c.armed = true
 		c.mu.Unlock()
 	}
 	return c.Conn.Write(b)
+}
+
+func (c *tapConn) setGone() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gone = true
+}
+
+func (c *tapConn) isGone() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gone
+}
+
+func (c *tapConn) Close() error {
+	if c.isGone() {
+		return nil // 用例结束时由 tapDB 关闭
+	}
+	return c.Conn.Close()
 }
 
 func (c *tapConn) SetDeadline(d time.Time) error {
@@ -88,6 +129,10 @@ func (c *tapConn) SetDeadline(d time.Time) error {
 }
 
 func (c *tapConn) Read(b []byte) (int, error) {
+	if c.isGone() {
+		<-c.past
+		return 0, os.ErrDeadlineExceeded
+	}
 	n, err := c.Conn.Read(b)
 	c.mu.Lock()
 	armed := c.armed
@@ -127,6 +172,7 @@ func tapDB(t *testing.T, db *sql.DB, p *tap) *sql.DB {
 		if err != nil {
 			return nil, err
 		}
+		t.Cleanup(func() { _ = c.Close() })
 		return &tapConn{Conn: c, p: p, past: make(chan struct{})}, nil
 	}
 	out := stdlib.OpenDB(*cfg)
@@ -380,6 +426,48 @@ func TestClaimUndoKeepsOtherHolder(t *testing.T) {
 	}
 }
 
+// UPDATE 之后、COMMIT 到达之前网络分区，数据库收不到断开：会话由数据库按空闲时限结束并放锁，条目很快可以重新领取。
+func TestClaimPartitionedBeforeCommit(t *testing.T) {
+	db := testDB(t, true)
+	k := claimKinds[0]
+	k.seed(t, db, seedTicket(t, db, "open"))
+	p := newTap("commit")
+	p.cut = true
+	start := time.Now()
+	ts, err := claimStore(t, tapDB(t, db, p)).ClaimTasks(context.Background(), 10, testLease)
+	if err == nil || errors.Is(err, store.ErrClaimStranded) {
+		t.Errorf("claim = %+v %v, want a resolved commit error", ts, err)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("claim returned after %v", d)
+	}
+	k.reclaim(t, db)
+}
+
+// 释放时原提交仍在途中：先等它结束再释放，否则看不到新的到期时间，提交随后生效会留下租约。
+func TestClaimUndoWaitsForInFlightCommit(t *testing.T) {
+	db := testDB(t, true)
+	k := claimKinds[0]
+	k.seed(t, db, seedTicket(t, db, "open"))
+	p := newTap("commit")
+	p.late = func() { // 等到释放在行锁上排队再让提交到达；不排队（实现有误）时 1 秒后照样到达
+		for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			var n int
+			if err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+				AND wait_event_type = 'Lock' AND query LIKE '%lingo_outbox%FOR UPDATE'`).Scan(&n); err == nil && n > 0 {
+				return
+			}
+		}
+	}
+	if ts, err := claimStore(t, tapDB(t, db, p)).ClaimTasks(context.Background(), 10, testLease); err == nil || errors.Is(err, store.ErrClaimStranded) {
+		t.Fatalf("claim = %+v %v, want a resolved commit error", ts, err)
+	}
+	waitUntil(t, "original commit applied", func() bool {
+		return countRows(t, db, "SELECT attempts FROM lingo_outbox") == 1
+	})
+	k.reclaim(t, db)
+}
+
 // 领取语句本身很慢（超过收尾时限 10 秒）：不取消时照常领到；取消时马上返回，且不留租约。
 func TestClaimSlowStatement(t *testing.T) {
 	lock := func(t *testing.T, db *sql.DB) *sql.Tx {
@@ -469,18 +557,47 @@ func (m cancelModel) ExtractKnowledge(ctx context.Context, _ knowledge.ExtractIn
 	return nil, ctx.Err()
 }
 
-// 会话级锁：取锁语句已执行、应答未到时 ctx 被取消，锁不得留在连接池里（否则对账、自检一直被跳过）。
-func TestTryLockCanceledWhileResultInFlight(t *testing.T) {
+// lostResult 包装连接：取锁语句执行成功，但读结果时报 ctx 已取消，连接本身仍完好（不同于 pgx 在读取途中被取消时自行断开）。
+type lostResult struct{ driver.Connector }
+
+func (c lostResult) Connect(ctx context.Context) (driver.Conn, error) {
+	dc, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lostResultConn{dc.(*stdlib.Conn)}, nil
+}
+
+type lostResultConn struct{ *stdlib.Conn }
+
+func (c lostResultConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	rows, err := c.Conn.QueryContext(ctx, q, args)
+	if err != nil {
+		return nil, err
+	}
+	return lostRows{rows}, nil
+}
+
+type lostRows struct{ driver.Rows }
+
+func (r lostRows) Next(dest []driver.Value) error {
+	if err := r.Rows.Next(dest); err != nil {
+		return err
+	}
+	return context.Canceled
+}
+
+// 会话级锁：已取得锁但没读到结果时，锁不得随连接留在连接池里（否则对账、自检一直被跳过）。
+func TestTryLockResultLostReleasesLock(t *testing.T) {
 	db := testDB(t, true)
-	p := newTap("pg_try_advisory_lock")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		<-p.seen
-		cancel()
-	}()
-	const key = 0x1822
-	if _, ok, err := claimStore(t, tapDB(t, db, p)).TryLock(ctx, key); ok || err == nil {
+	cfg, err := pgx.ParseConfig(os.Getenv("LINGO_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sql.OpenDB(lostResult{stdlib.GetConnector(*cfg)})
+	t.Cleanup(func() { _ = pool.Close() }) // 检查期间连接池保持打开
+	key := time.Now().UnixNano()           // 咨询锁不分 schema，避免与同库并行的用例相撞
+	if _, ok, err := claimStore(t, pool).TryLock(context.Background(), key); ok || !errors.Is(err, context.Canceled) {
 		t.Fatalf("lock = %v %v", ok, err)
 	}
 	waitUntil(t, "lock released", func() bool {

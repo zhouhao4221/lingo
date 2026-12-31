@@ -356,6 +356,29 @@ func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 }
 
+// batchRelease 提供退出时释放一批未开始条目的 context：整批共用一个 finishTimeout，数据库卡住时关停不随条数变长。
+type batchRelease struct {
+	parent context.Context
+	ctx    context.Context
+	stop   context.CancelFunc
+}
+
+func releaseContext(ctx context.Context) *batchRelease { return &batchRelease{parent: ctx} }
+
+// shutdown 返回整批共用的 context，从第一次调用起计时。
+func (b *batchRelease) shutdown() context.Context {
+	if b.ctx == nil {
+		b.ctx, b.stop = finishContext(b.parent)
+	}
+	return b.ctx
+}
+
+func (b *batchRelease) cancel() {
+	if b.stop != nil {
+		b.stop()
+	}
+}
+
 // batchBudget 返回一批条目在租约内还能开始处理新条目的截止时间；每批的第一条总会处理。
 func (w *Worker) batchBudget(claimed time.Time) time.Time {
 	return claimed.Add(w.o.Lease - w.o.TaskTimeout - finishTimeout)

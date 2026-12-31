@@ -94,12 +94,16 @@ func (w *Worker) ProcessTasks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	budget := w.batchBudget(claimed)
+	rctx := releaseContext(ctx)
+	defer rctx.cancel()
 	for i, t := range ts {
 		switch {
 		case ctx.Err() != nil:
-			w.releaseTask(ctx, t, "worker shutting down")
+			w.releaseTask(rctx.shutdown(), t, "worker shutting down")
 		case i > 0 && time.Now().After(budget):
-			w.releaseTask(ctx, t, "lease budget exhausted")
+			fctx, cancel := finishContext(ctx)
+			w.releaseTask(fctx, t, "lease budget exhausted")
+			cancel()
 		default:
 			w.handleTask(ctx, t)
 		}
@@ -107,9 +111,7 @@ func (w *Worker) ProcessTasks(ctx context.Context) (int, error) {
 	return len(ts), nil
 }
 
-func (w *Worker) releaseTask(ctx context.Context, t store.Task, reason string) {
-	fctx, cancel := finishContext(ctx)
-	defer cancel()
+func (w *Worker) releaseTask(fctx context.Context, t store.Task, reason string) {
 	w.finishTask(t, w.o.Tasks.ReleaseTask(fctx, t, reason, w.o.Now()))
 }
 
