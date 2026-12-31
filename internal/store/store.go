@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strconv"
 	"strings"
@@ -40,9 +41,15 @@ func (s *Store) TryLock(ctx context.Context, key int64) (release func(), ok bool
 	if err != nil {
 		return nil, false, err
 	}
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&ok); err != nil || !ok {
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&ok); err != nil {
+		// 可能已经取得锁但没读到结果（如 ctx 被取消）：断开连接而不是放回连接池，否则锁会一直留在池中
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		conn.Close()
 		return nil, false, err
+	}
+	if !ok {
+		conn.Close()
+		return nil, false, nil
 	}
 	return func() {
 		_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", key)

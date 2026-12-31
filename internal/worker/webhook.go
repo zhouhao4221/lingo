@@ -50,7 +50,7 @@ func (w *Worker) releaseDelivery(ctx context.Context, d store.Delivery, reason s
 
 func (w *Worker) handleDelivery(ctx context.Context, d store.Delivery) {
 	tctx, cancel := w.taskContext(ctx)
-	err := w.processDelivery(tctx, d)
+	err := w.processDelivery(context.WithValue(tctx, parentCtxKey{}, ctx), d)
 	cancel()
 	err = deferUnconfigured(w.o.Now(), err)
 	fctx, fcancel := finishContext(ctx)
@@ -92,7 +92,10 @@ func (w *Worker) processDelivery(ctx context.Context, d store.Delivery) error {
 	}
 	bot := w.o.BotLogin()
 	if bot == "" && needsBot(d.Kind) {
-		return &ticket.DeferError{Until: w.o.Now().Add(botRetry), Reason: "bot login not yet known"}
+		var err error
+		if bot, err = w.botLogin(ctx); err != nil {
+			return err
+		}
 	}
 	// 按当前的机器人账号重新解析：接收时的 FromBot 可能是在账号尚未获取时判定的
 	ev, err := webhook.Parse(&gitea.Delivery{ID: d.DeliveryID, Event: d.Event, EventType: d.EventType, Body: d.Payload,

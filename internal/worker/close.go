@@ -38,9 +38,9 @@ func rejectComment(ticketID int64, p closePayload) string {
 
 // postRejectComment 发驳回原因评论；该 Issue 上已有机器人发出的同一标记评论时不再发（评论接口不分页，返回全部评论）。
 func (w *Worker) postRejectComment(ctx context.Context, t *ticket.Ticket, p closePayload) error {
-	bot := w.o.BotLogin()
-	if bot == "" {
-		return &ticket.DeferError{Until: w.o.Now().Add(botRetry), Reason: "bot login not yet known"}
+	bot, err := w.botLogin(ctx)
+	if err != nil {
+		return err
 	}
 	owner, name, _ := strings.Cut(t.Repo, "/")
 	cs, err := w.o.Issues.ListIssueComments(ctx, owner, name, t.IssueNumber, time.Time{})

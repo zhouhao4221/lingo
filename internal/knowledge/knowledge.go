@@ -153,8 +153,9 @@ type Store interface {
 	RecordKnowledgeMiss(ctx context.Context, project, question string, tokens []string, ratio float64, since time.Time) error
 	ListKnowledgeMisses(ctx context.Context, q MissQuery) ([]Miss, error)
 	PurgeKnowledgeMisses(ctx context.Context, before time.Time) (int, error)
-	// ClaimKnowledgeExtractions 登记新结案的工单并领取一批待抽取的工单（加租约）。
-	ClaimKnowledgeExtractions(ctx context.Context, limit int, lease time.Duration) ([]int64, error)
+	// ClaimKnowledgeExtractions 登记新结案的工单并领取一批待抽取的工单（加租约），返回租约到期时间作为
+	// ReleaseKnowledgeExtraction 的令牌。
+	ClaimKnowledgeExtractions(ctx context.Context, limit int, lease time.Duration) (ids []int64, until time.Time, err error)
 	// FinishKnowledgeExtraction 记录抽取结果：done / skipped 结束；失败时 attempts 加一，达到 maxAttempts 记 failed，
 	// 否则 retryAt 后再领取。
 	FinishKnowledgeExtraction(ctx context.Context, ticketID int64, status, errMsg string, maxAttempts int, retryAt time.Time) error
@@ -171,14 +172,16 @@ type Store interface {
 	KnowledgeEmbeddings(ctx context.Context, ids []int64, model string) (map[int64][]float32, error)
 	AddKnowledgeCites(ctx context.Context, ids []int64) error
 	// ClaimKnowledgeEmbeds 领取待生成向量的已生效条目（向量为空，或 model 非空且与之不同），加租约；modelOnly 时只领取
-	// Entry.ModelInput 的条目。
-	ClaimKnowledgeEmbeds(ctx context.Context, model string, limit int, lease time.Duration, modelOnly bool) ([]Pending, error)
+	// Entry.ModelInput 的条目。返回租约到期时间作为 ReleaseKnowledgeEmbeds 的令牌。
+	ClaimKnowledgeEmbeds(ctx context.Context, model string, limit int, lease time.Duration, modelOnly bool) (ps []Pending, until time.Time, err error)
+	// ReleaseKnowledgeEmbeds 释放 ids 中仍由该次领取占用的条目（令牌不符的不动）。
+	ReleaseKnowledgeEmbeds(ctx context.Context, ids []int64, until time.Time) error
 	// TicketExtracts 返回来源为该工单的抽取条目（ticket_extract，任何状态），按 ID 升序。
 	TicketExtracts(ctx context.Context, ticketID int64) ([]*Entry, error)
 	// LeaseKnowledgeExtraction 取得工单抽取的租约（与自动抽取共用同一租约，多实例互斥），返回租约到期时间作为令牌；
 	// 已被占用时 ok 为假。工单还没有抽取登记时登记为已完成（不再自动抽取）。
 	LeaseKnowledgeExtraction(ctx context.Context, ticketID int64, lease time.Duration) (until time.Time, ok bool, err error)
-	// ReleaseKnowledgeExtraction 释放 LeaseKnowledgeExtraction 取得的租约（令牌不符时什么也不做）。
+	// ReleaseKnowledgeExtraction 释放 LeaseKnowledgeExtraction 或 ClaimKnowledgeExtractions 取得的租约（令牌不符时什么也不做）。
 	ReleaseKnowledgeExtraction(ctx context.Context, ticketID int64, until time.Time) error
 	// SaveKnowledgeEmbedding 保存向量；条目在领取后被编辑过（updated_at 变化）时不保存。
 	SaveKnowledgeEmbedding(ctx context.Context, id int64, updatedAt time.Time, vec []float32, model string) error
@@ -554,6 +557,14 @@ func cosine(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
+// finishTimeout 是退出时写回结果与释放租约的时限。
+const finishTimeout = 10 * time.Second
+
+// finishContext 用于写回结果与释放租约：不受 ctx 取消影响。
+func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+}
+
 // EmbedPending 为待生成向量的条目生成一批向量（多实例经租约互斥），返回生成的条数；向量模型不可用时返回 0。
 // 模型有名称时，向量模型与之不同的条目也重新生成；没有名称时只处理向量为空的条目。启用 ModelMarked 时只为
 // Entry.ModelInput 的条目生成（条目正文会发给向量模型）；其他条目已有的向量保留、不删除。
@@ -563,14 +574,21 @@ func (s *Service) EmbedPending(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	name := strings.TrimSpace(em.Name())
-	ps, err := s.o.Store.ClaimKnowledgeEmbeds(ctx, name, embedBatch, embedLease, s.o.ModelMarked)
+	ps, until, err := s.o.Store.ClaimKnowledgeEmbeds(ctx, name, embedBatch, embedLease, s.o.ModelMarked)
 	if err != nil || len(ps) == 0 {
 		return 0, err
 	}
-	texts := make([]string, len(ps))
+	texts, ids := make([]string, len(ps)), make([]int64, len(ps))
 	for i, p := range ps {
-		texts[i] = p.Text
+		texts[i], ids[i] = p.Text, p.ID
 	}
+	defer func() {
+		if ctx.Err() != nil { // 退出中：未完成的条目立即释放，下次启动不用等租约到期
+			fctx, cancel := finishContext(ctx)
+			defer cancel()
+			_ = s.o.Store.ReleaseKnowledgeEmbeds(fctx, ids, until)
+		}
+	}()
 	vs, err := em.Embed(ctx, texts)
 	if err != nil {
 		return 0, err // 租约过期后再领取

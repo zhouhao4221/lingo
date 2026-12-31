@@ -236,9 +236,9 @@ func (w *Worker) createIssue(ctx context.Context, id int64, forwardedBy, note st
 	if t.Repo == "" {
 		return permanent(fmt.Errorf("ticket %d has no repo", id))
 	}
-	bot := w.o.BotLogin()
-	if bot == "" {
-		return &ticket.DeferError{Until: w.o.Now().Add(botRetry), Reason: "bot login not yet known"}
+	bot, err := w.botLogin(ctx)
+	if err != nil {
+		return err
 	}
 	owner, name, _ := strings.Cut(t.Repo, "/")
 
@@ -352,9 +352,6 @@ const (
 	draftTimeout = 45 * time.Second
 	draftReserve = 20 * time.Second
 )
-
-// parentCtxKey 在任务 context 中携带可取消的上层 context：退出时停止整理（按原内容建单），不等模型。
-type parentCtxKey struct{}
 
 // draftCache 缓存整理结果（按工单与其更新时间，1 小时），建单重试时不重复调用模型、内容保持一致。
 type draftCache struct {

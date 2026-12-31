@@ -122,11 +122,11 @@ type Lingo struct {
 	projectsMu     sync.Mutex
 	projectsSynced bool // Config.Projects 已同步入库
 
-	botMu       sync.Mutex
-	bot         string    // 机器人账号 login，首次成功获取后缓存
-	botFetching bool      // 后台获取进行中
-	botGen      uint64    // 连接代次：Gitea 地址或令牌变化时递增，旧连接上的获取结果丢弃
-	botTried    time.Time // 最近一次发起获取的时间，失败后每分钟最多重试一次
+	botMu    sync.Mutex
+	bot      string        // 机器人账号 login，首次成功获取后缓存
+	botWait  chan struct{} // 非 nil 表示后台获取进行中；获取结束或因连接更换作废时关闭并置 nil
+	botGen   uint64        // 连接代次：Gitea 地址或令牌变化时递增，旧连接上的获取结果丢弃
+	botTried time.Time     // 最近一次发起获取的时间，失败后每分钟最多重试一次
 }
 
 // New 校验配置并创建实例；不执行数据库迁移。
@@ -243,8 +243,17 @@ func (l *Lingo) labelPrefix() string {
 func (l *Lingo) resetBot() {
 	l.botMu.Lock()
 	defer l.botMu.Unlock()
-	l.bot, l.botTried, l.botFetching = "", time.Time{}, false
+	l.bot, l.botTried = "", time.Time{}
 	l.botGen++
+	l.botFetchDone()
+}
+
+// botFetchDone 结束"获取进行中"状态并唤醒等待者；调用方持有 botMu。
+func (l *Lingo) botFetchDone() {
+	if l.botWait != nil {
+		close(l.botWait)
+		l.botWait = nil
+	}
 }
 
 // chatOf 把 Model 适配为 llm.Chat；实现了 UsageModel 的模型报告用量。
@@ -415,6 +424,8 @@ func (l *Lingo) newWorker() (*worker.Worker, error) {
 		ReplyMode:  l.replyMode(),
 		Logger:     l.log,
 
+		WaitBotLogin: l.waitBotLogin,
+
 		Tasks:       l.store,
 		Issues:      l.gitea,
 		Drafts:      l.tickets,
@@ -477,15 +488,40 @@ func (l *Lingo) botLogin() string {
 	}
 	l.botMu.Lock()
 	defer l.botMu.Unlock()
-	if l.bot == "" && !l.botFetching && time.Since(l.botTried) >= time.Minute {
-		l.botFetching, l.botTried = true, time.Now()
+	if l.bot == "" && l.botWait == nil && time.Since(l.botTried) >= time.Minute {
+		l.botWait, l.botTried = make(chan struct{}), time.Now()
 		go l.fetchBotLogin(l.botGen)
 	}
 	return l.bot
 }
 
+// botFetchTimeout 是获取机器人账号的时限，也是 waitBotLogin 的最长等待。
+const botFetchTimeout = 10 * time.Second
+
+// waitBotLogin 供 worker 使用：账号未知且获取正在进行时等它结束，最长 botFetchTimeout，ctx 取消时立即返回。
+// 获取失败后一分钟内不会再发起，此时不等待、直接返回空串，由 worker 推迟任务，不会空转。
+// Webhook 接收等请求路径用不阻塞的 botLogin。
+func (l *Lingo) waitBotLogin(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, botFetchTimeout)
+	defer cancel()
+	for {
+		l.botLogin() // 需要时发起获取
+		l.botMu.Lock()
+		bot, wait := l.bot, l.botWait
+		l.botMu.Unlock()
+		if bot != "" || wait == nil {
+			return bot
+		}
+		select {
+		case <-wait: // 获取结束；或连接已更换，重新发起并等待新连接的获取
+		case <-ctx.Done():
+			return ""
+		}
+	}
+}
+
 func (l *Lingo) fetchBotLogin(gen uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), botFetchTimeout)
 	defer cancel()
 	u, err := l.gitea.GetCurrentUser(ctx)
 	l.botMu.Lock()
@@ -493,7 +529,7 @@ func (l *Lingo) fetchBotLogin(gen uint64) {
 	if gen != l.botGen {
 		return // 期间连接已更换：结果属于旧连接，丢弃（新连接的获取由 botLogin 另行发起）
 	}
-	l.botFetching = false
+	l.botFetchDone()
 	if err != nil {
 		l.log.Warn("lingo: fetch Gitea bot account failed, will retry", "err", err)
 		return

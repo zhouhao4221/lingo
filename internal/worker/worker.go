@@ -54,8 +54,11 @@ type Options struct {
 	Gitea      IssueReader   // 必填
 	Tickets    Tickets       // 必填
 	// BotLogin 返回机器人账号 login，未就绪时返回空串（依赖它判定的投递会推迟处理）。
-	BotLogin  func() string
-	ReplyMode webhook.ReplyMode
+	BotLogin func() string
+	// WaitBotLogin 非空时，任务或投递依赖机器人账号而 BotLogin 为空，就用它等待进行中的获取结束（须有时限、随 ctx 取消返回），
+	// 仍未知时返回空串；为空时不等待，直接推迟。
+	WaitBotLogin func(ctx context.Context) string
+	ReplyMode    webhook.ReplyMode
 
 	// Notifications 与 Notify 同时非空时运行通知投递循环。
 	Notifications NotificationStore
@@ -197,7 +200,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		defer wg.Done()
 		for {
 			n, err := step(ctx)
-			if err != nil && ctx.Err() == nil {
+			if err != nil && (ctx.Err() == nil || errors.Is(err, store.ErrClaimStranded)) {
 				w.log.Error("worker loop failed", "loop", name, "err", err)
 			}
 			if n > 0 && err == nil {
@@ -320,6 +323,32 @@ const finishTimeout = 10 * time.Second
 // taskContext 让单条任务在 ctx 取消后仍能处理完（优雅退出），但不超过 TaskTimeout。
 func (w *Worker) taskContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), w.o.TaskTimeout)
+}
+
+// parentCtxKey 在任务 context 中携带可取消的上层 context：退出时停止等待机器人账号与整理工单，不拖住退出。
+type parentCtxKey struct{}
+
+// botLogin 返回机器人账号；首次获取还在进行时等它结束（见 Options.WaitBotLogin），仍未知时返回推迟错误，退出中则立即释放。
+func (w *Worker) botLogin(ctx context.Context) (string, error) {
+	bot := w.o.BotLogin()
+	if bot != "" {
+		return bot, nil
+	}
+	parent, _ := ctx.Value(parentCtxKey{}).(context.Context)
+	if w.o.WaitBotLogin != nil {
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		if parent != nil {
+			defer context.AfterFunc(parent, cancel)()
+		}
+		if bot = w.o.WaitBotLogin(wctx); bot != "" {
+			return bot, nil
+		}
+	}
+	if parent != nil && parent.Err() != nil {
+		return "", &ticket.DeferError{Until: w.o.Now(), Reason: "worker shutting down"}
+	}
+	return "", &ticket.DeferError{Until: w.o.Now().Add(botRetry), Reason: "bot login not yet known"}
 }
 
 // finishContext 用于写回处理结果：不受 ctx 取消与任务超时影响。
